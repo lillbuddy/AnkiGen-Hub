@@ -2,6 +2,12 @@
 // 不需要額外打伺服器 API——歷史紀錄頁面本來就已經有完整的卡片資料。
 import type { ClozeCard, McqCard, SlidesMcqCard } from '@/lib/history-types'
 import { convertMathDelimiters } from '@/lib/convert-math-delimiters'
+import { buildBackExtra, buildOcclusionField, escapeHtml } from '@/lib/image-occlusion/occlusion-string'
+import {
+  DEFAULT_OCCLUSION_MODE,
+  type OcclusionMask,
+  type OcclusionMode,
+} from '@/lib/image-occlusion/types'
 
 function escapeCsvField(value: string | number | boolean | null | undefined): string {
   const str = String(value ?? '')
@@ -53,15 +59,38 @@ export function buildSlidesMcqCsv(cards: SlidesMcqCard[]): string {
     .join('')
 }
 
-// Image Occlusion（Anki 原生筆記類型）：[Occlusion(占位字串), Image, Header, Back Extra, Comments]
-// Occlusion 欄位一定要有非空字串，Anki 的匯入規則是第一欄空白就會整筆跳過。
+// Image Occlusion（Anki 原生筆記類型）：[Occlusion, Image, Header, Back Extra, Comments]
+// 有畫遮罩的圖片：Occlusion 欄位直接是 Anki 格式的遮罩資料（{{c1::image-occlusion:rect:...}}），
+// 匯入後就有卡片、不用再進 Anki 畫。沒有遮罩的圖片維持舊行為：放「尚未框選」佔位字串
+// （Occlusion 欄位一定要有非空字串，Anki 的匯入規則是第一欄空白就會整筆跳過）。
+// 答案文字（遮罩的 label）只在 includeLabels 時放進 Back Extra，不會出現在正面。
 export function buildSlidesOcclusionCsv(
-  cards: { filename: string; notes: string }[]
+  cards: {
+    filename: string
+    notes: string
+    masks?: OcclusionMask[]
+    occlusionMode?: OcclusionMode
+    includeLabels?: boolean
+  }[],
+  defaults: { mode?: OcclusionMode; includeLabels?: boolean } = {}
 ): string {
   return cards
-    .map((card) =>
-      csvRow([`尚未框選：${card.filename}`, `<img src="${card.filename}">`, '', card.notes, ''])
-    )
+    .map((card) => {
+      const masks = card.masks ?? []
+      const mode = card.occlusionMode ?? defaults.mode ?? DEFAULT_OCCLUSION_MODE
+      const occlusion = buildOcclusionField(masks, mode)
+      if (!occlusion) {
+        return csvRow([`尚未框選：${card.filename}`, `<img src="${card.filename}">`, '', card.notes, ''])
+      }
+      const includeLabels = card.includeLabels ?? defaults.includeLabels ?? false
+      return csvRow([
+        occlusion,
+        `<img src="${escapeHtml(card.filename)}">`,
+        '',
+        buildBackExtra(card.notes, masks, includeLabels),
+        '',
+      ])
+    })
     .join('')
 }
 

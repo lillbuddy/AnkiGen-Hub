@@ -1,16 +1,31 @@
 import type { OcclusionCard } from '@/lib/history-types'
+import OcclusionPreview from '@/components/occlusion-preview'
+import { countOcclusionCards } from '@/lib/image-occlusion/occlusion-string'
+import { DEFAULT_OCCLUSION_MODE } from '@/lib/image-occlusion/types'
 
 export default function OcclusionCardItem({ card }: { card: OcclusionCard }) {
+  const masks = card.masks ?? []
   return (
     <div className="flex gap-4 card-panel p-3">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={`/api/google-drive/image/${card.drivePreviewFileId}`}
-        alt={card.filename}
-        className="h-24 w-24 flex-shrink-0 rounded object-cover"
-      />
+      <div className="w-24 flex-shrink-0">
+        {/* 預覽圖跟原圖同比例縮小，遮罩用 0–1 比例座標疊上去就會對齊 */}
+        <OcclusionPreview
+          url={`/api/google-drive/image/${card.drivePreviewFileId}`}
+          masks={masks}
+          mode={card.occlusionMode ?? DEFAULT_OCCLUSION_MODE}
+          side="all"
+          imgClassName="rounded"
+        />
+      </div>
       <div className="flex flex-1 flex-col gap-1">
         <div className="text-sm font-medium">{card.filename}</div>
+        <div className="text-xs text-text-secondary">
+          {masks.length > 0
+            ? `${masks.length} 個遮罩、${countOcclusionCards(masks)} 張卡（${
+                card.occlusionMode === 'hide-one-guess-one' ? '只遮一個' : '全部遮、只考一個'
+              }）`
+            : '尚未畫遮罩'}
+        </div>
         <div className="text-xs text-text-secondary">{card.notes || '（無備註）'}</div>
         <a
           href={`/api/google-drive/image/${card.driveFileId}`}

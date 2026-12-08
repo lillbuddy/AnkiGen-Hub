@@ -28,6 +28,15 @@ import McqEditPanel from './mcq-edit-panel'
 import SlidesSimulator from './slides-simulator'
 import SaveToAnkiButton from '@/components/save-to-anki-button'
 import AnkiOpenHint from '@/components/anki-open-hint'
+import OcclusionMaskEditor from './occlusion-mask-editor'
+import { buildBackExtra, countOcclusionCards } from '@/lib/image-occlusion/occlusion-string'
+import {
+  DEFAULT_OCCLUSION_MODE,
+  type MaskSuggestion,
+  type OcclusionMask,
+  type OcclusionMode,
+} from '@/lib/image-occlusion/types'
+import { downloadOcclusionApkg, fetchImageBytes } from '@/lib/image-occlusion/download-apkg'
 
 const DISTRACTOR_TARGET_FIELDS = ['optionB', 'optionC', 'optionD'] as const
 const DEFAULT_PROMPT = '這張圖片顯示的是什麼？'
@@ -52,9 +61,17 @@ interface SlideImage {
   isMultiple: boolean
   driveFileId?: string
   drivePreviewFileId?: string
+  // Image Occlusion 模式用：已畫好的遮罩（0–1 比例座標），以及 PDF 來源的建議遮罩
+  masks: OcclusionMask[]
+  suggestions: MaskSuggestion[]
 }
 
-function makeNewImage(file: File, sharedPrompt: string, existing: SlideImage[]): SlideImage {
+function makeNewImage(
+  file: File,
+  sharedPrompt: string,
+  existing: SlideImage[],
+  suggestions: MaskSuggestion[] = []
+): SlideImage {
   const filename = computeUniqueFilename(
     file.name,
     existing.map((i) => i.filename)
@@ -80,7 +97,13 @@ function makeNewImage(file: File, sharedPrompt: string, existing: SlideImage[]):
     isMultiple: false,
     driveFileId: undefined,
     drivePreviewFileId: undefined,
+    masks: [],
+    suggestions,
   }
+}
+
+function isPdfFile(file: File): boolean {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name)
 }
 
 function getDuplicateFilenameSet(imgs: SlideImage[]): Set<string> {
@@ -115,6 +138,11 @@ export default function SlidesWizardPage() {
   const [glossary, setGlossary] = useState<string[]>([])
   const [glossaryStatus, setGlossaryStatus] = useState('尚未上傳，AI 會憑空生成干擾選項')
   const [generatingFor, setGeneratingFor] = useState<string | null>(null)
+
+  const [occlusionMode, setOcclusionMode] = useState<OcclusionMode>(DEFAULT_OCCLUSION_MODE)
+  const [includeLabels, setIncludeLabels] = useState(false)
+  const [pdfProgress, setPdfProgress] = useState<string | null>(null)
+  const [exportingApkg, setExportingApkg] = useState(false)
 
   useEffect(() => {
     // localStorage 只在瀏覽器端讀得到，故意等 mount 後才讀，讓使用者用過一次的
@@ -166,6 +194,8 @@ export default function SlidesWizardPage() {
         isMultiple: c.isMultiple,
         driveFileId: c.driveFileId,
         drivePreviewFileId: c.drivePreviewFileId,
+        masks: [],
+        suggestions: [],
       }))
     )
   }, [userReady, user])
@@ -174,6 +204,14 @@ export default function SlidesWizardPage() {
   const activeImage = images.find((img) => img.localId === effectiveActiveId) ?? null
   const dupes = getDuplicateFilenameSet(images)
   const includedImages = images.filter((img) => img.included)
+  // Image Occlusion 模式只處理有勾「納入匯出」的圖片；目前選的圖片如果沒有勾，就改用第一張
+  const occlusionImage = activeImage?.included ? activeImage : (includedImages[0] ?? null)
+  const focusImage = mode === 'occlusion' ? occlusionImage : activeImage
+  const occlusionImageIndex = occlusionImage
+    ? includedImages.findIndex((img) => img.localId === occlusionImage.localId)
+    : -1
+  const totalMaskCount = includedImages.reduce((sum, img) => sum + img.masks.length, 0)
+  const totalOcclusionCards = includedImages.reduce((sum, img) => sum + countOcclusionCards(img.masks), 0)
 
   // 從抽屜沿用的卡片，img.url 平常指向縮圖用的壓縮預覽圖（給步驟一的小格子、表格縮圖用，
   // 載入快就好）；但放進模擬器裡顯示時看得比較明顯，改用原始檔案，畫質才不會比新選的
@@ -181,13 +219,13 @@ export default function SlidesWizardPage() {
   // fallbackUrl 保留原本的縮圖網址：萬一原始檔案讀不到（例如很久以前的舊資料），
   // 模擬器裡的 <img> 會自動改用這個保底網址，不會直接顯示破圖。
   const simulatorCard =
-    activeImage && activeImage.kind === 'reused' && activeImage.driveFileId
+    focusImage && focusImage.kind === 'reused' && focusImage.driveFileId
       ? {
-          ...activeImage,
-          url: `/api/google-drive/image/${activeImage.driveFileId}`,
-          fallbackUrl: activeImage.url,
+          ...focusImage,
+          url: `/api/google-drive/image/${focusImage.driveFileId}`,
+          fallbackUrl: focusImage.url,
         }
-      : activeImage
+      : focusImage
 
   // 給「存入 Anki」按鈕用：新選的圖片直接用瀏覽器裡的 File（還沒壓縮，本來就是原始畫質）；
   // 從抽屜沿用的圖片已經在 Google Drive 上，透過同源 proxy route 抓原始檔案的 bytes。
@@ -222,6 +260,9 @@ export default function SlidesWizardPage() {
       includedImages.map(async (img) => ({
         filename: img.filename,
         notes: img.notes,
+        masks: img.masks,
+        occlusionMode,
+        includeLabels,
         image: {
           filename: img.filename,
           base64:
@@ -247,16 +288,54 @@ export default function SlidesWizardPage() {
   }
 
   function handleFilesAdded(fileList: FileList | null) {
-    const files = Array.from(fileList ?? []).filter((f) => f.type.startsWith('image/'))
-    if (files.length === 0) return
+    const all = Array.from(fileList ?? [])
+    const files = all.filter((f) => f.type.startsWith('image/'))
+    const pdfs = all.filter(isPdfFile)
 
-    setImages((prev) => {
-      let running = [...prev]
-      files.forEach((file) => {
-        running = [...running, makeNewImage(file, sharedPrompt, running)]
+    if (files.length > 0) {
+      setImages((prev) => {
+        let running = [...prev]
+        files.forEach((file) => {
+          running = [...running, makeNewImage(file, sharedPrompt, running)]
+        })
+        return running
       })
-      return running
-    })
+    }
+
+    if (pdfs.length > 0) void addPdfFiles(pdfs)
+  }
+
+  // PDF：每一頁轉成一張 JPEG 圖片加進來；拿得到文字座標的話，順便帶上「建議遮罩」，
+  // 之後在 Image Occlusion 模式的遮罩編輯器裡可以逐一接受或拒絕。
+  async function addPdfFiles(pdfs: File[]) {
+    if (pdfProgress) return
+    setMessage(null)
+    try {
+      const { convertPdfToImages } = await import('@/lib/image-occlusion/pdf-to-images')
+      for (const pdf of pdfs) {
+        setPdfProgress(`正在轉換「${pdf.name}」...`)
+        const { pages, truncated } = await convertPdfToImages(pdf, (done, total) =>
+          setPdfProgress(`正在轉換「${pdf.name}」：第 ${done} / ${total} 頁`)
+        )
+        setImages((prev) => {
+          let running = [...prev]
+          pages.forEach((page) => {
+            running = [...running, makeNewImage(page.file, sharedPrompt, running, page.suggestions)]
+          })
+          return running
+        })
+        if (truncated) {
+          setMessage({ type: 'error', text: `「${pdf.name}」頁數太多，只轉換了前 ${pages.length} 頁。` })
+        }
+      }
+    } catch (error) {
+      setMessage({
+        type: 'error',
+        text: `PDF 轉換失敗：${error instanceof Error ? error.message : String(error)}`,
+      })
+    } finally {
+      setPdfProgress(null)
+    }
   }
 
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>) {
@@ -504,9 +583,12 @@ export default function SlidesWizardPage() {
   function buildOcclusionHistorySignature() {
     return JSON.stringify({
       purpose,
+      occlusionMode,
+      includeLabels,
       rows: includedImages.map((c) => ({
         filename: c.filename,
         notes: c.notes,
+        masks: c.masks,
         kind: c.kind,
         driveFileId: c.driveFileId,
         drivePreviewFileId: c.drivePreviewFileId,
@@ -537,6 +619,9 @@ export default function SlidesWizardPage() {
           rows.map((c) => ({
             filename: c.filename,
             notes: c.notes,
+            masks: c.masks,
+            occlusionMode,
+            includeLabels,
             ...(c.kind === 'reused'
               ? { driveFileId: c.driveFileId, drivePreviewFileId: c.drivePreviewFileId }
               : {}),
@@ -602,9 +687,48 @@ export default function SlidesWizardPage() {
     }
     downloadCsv(
       `ankigen_slides_image_occlusion_${formattedDate()}.csv`,
-      buildSlidesOcclusionCsv(includedImages)
+      buildSlidesOcclusionCsv(includedImages, { mode: occlusionMode, includeLabels })
     )
     void ensureSavedToHistoryOcclusion()
+  }
+
+  async function handleDownloadApkg() {
+    if (includedImages.length === 0) {
+      setMessage({ type: 'error', text: '請先選取並勾選至少一張圖片' })
+      return
+    }
+    setExportingApkg(true)
+    setMessage(null)
+    try {
+      const result = await downloadOcclusionApkg({
+        deckName: purpose.trim() || 'AnkiGen Hub',
+        mode: occlusionMode,
+        includeLabels,
+        downloadFilename: `ankigen_image_occlusion_${formattedDate()}.apkg`,
+        images: includedImages.map((img) => ({
+          filename: img.filename,
+          notes: img.notes,
+          masks: img.masks,
+          loadBytes: async () =>
+            img.kind === 'new' && img.file
+              ? new Uint8Array(await img.file.arrayBuffer())
+              : fetchImageBytes(`/api/google-drive/image/${img.driveFileId}`),
+        })),
+      })
+      const skippedText =
+        result.skippedImages.length > 0
+          ? `（${result.skippedImages.length} 張圖片沒有畫遮罩，沒有放進 .apkg：${result.skippedImages.join('、')}）`
+          : ''
+      setMessage({
+        type: 'ok',
+        text: `已匯出 .apkg：${result.noteCount} 則筆記、${result.cardCount} 張卡片${skippedText}。用 Anki 打開這個檔案即可匯入。`,
+      })
+      void ensureSavedToHistoryOcclusion()
+    } catch (error) {
+      setMessage({ type: 'error', text: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setExportingApkg(false)
+    }
   }
 
   return (
@@ -631,7 +755,8 @@ export default function SlidesWizardPage() {
             </div>
             <div className="panel-body">
               <p className="instruction-text">
-                選取本機的圖片檔案（可一次選取多張）。所有圖片只會留在你的瀏覽器分頁內處理。
+                選取本機的圖片檔案（可一次選取多張），也可以選 PDF：每一頁會轉成一張圖片，PDF
+                裡的文字位置會變成 Image Occlusion 模式的「建議遮罩」。所有檔案只會留在你的瀏覽器分頁內處理。
               </p>
               {fromDrawer && (
                 <div className="notice-box">
@@ -656,20 +781,22 @@ export default function SlidesWizardPage() {
                 <input
                   type="file"
                   id="slide-file-input"
-                  accept="image/*"
+                  accept="image/*,application/pdf,.pdf"
                   multiple
                   hidden
                   onChange={handleFileInputChange}
                 />
-                <p>拖曳圖片到這裡，或</p>
+                <p>拖曳圖片或 PDF 到這裡，或</p>
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
+                  disabled={!!pdfProgress}
                   onClick={() => document.getElementById('slide-file-input')?.click()}
                 >
-                  選擇圖片
+                  選擇圖片 / PDF
                 </button>
               </div>
+              {pdfProgress && <p className="mt-3 text-sm text-text-secondary">⏳ {pdfProgress}</p>}
             </div>
           </div>
 
@@ -959,28 +1086,124 @@ export default function SlidesWizardPage() {
                     <div>
                       <div className="notice-box mb-3">
                         <div>
-                          這裡匯出的欄位順序對應 Anki 內建的 Image Occlusion 筆記類型：Occlusion、Image、Header、Back
-                          Extra、Comments。匯入時請把「筆記類型」選成 Image Occlusion，並確認欄位對應順序一致。匯入後每一張筆記都還沒有卡片，需要在
-                          Anki 打開這張筆記、用內建的遮罩編輯器畫出實際的遮蓋範圍。
+                          在下方的遮罩編輯器裡，直接在圖片上拖曳畫出要遮住的地方。<strong>每個遮罩（或合併在一起的一組遮罩）就是一張卡</strong>。
+                          畫好之後按「下載 .apkg」，用 Anki（23.10 以上，或 AnkiMobile）打開檔案就能匯入，使用的是 Anki
+                          內建的 Image Occlusion 筆記類型，不用再進 Anki 畫遮罩。
                         </div>
                       </div>
+
+                      <div className="field-row">
+                        <label>出題方式</label>
+                        <div className="occ-mode-options">
+                          <label className={`occ-mode-option ${occlusionMode === 'hide-all-guess-one' ? 'active' : ''}`}>
+                            <input
+                              type="radio"
+                              name="occlusion-mode"
+                              checked={occlusionMode === 'hide-all-guess-one'}
+                              onChange={() => setOcclusionMode('hide-all-guess-one')}
+                            />
+                            <div>
+                              <strong>全部遮、只考一個</strong>
+                              <span>正面所有遮罩都蓋著，只問其中一個（Anki：Hide All, Guess One）</span>
+                            </div>
+                          </label>
+                          <label className={`occ-mode-option ${occlusionMode === 'hide-one-guess-one' ? 'active' : ''}`}>
+                            <input
+                              type="radio"
+                              name="occlusion-mode"
+                              checked={occlusionMode === 'hide-one-guess-one'}
+                              onChange={() => setOcclusionMode('hide-one-guess-one')}
+                            />
+                            <div>
+                              <strong>只遮一個</strong>
+                              <span>正面只蓋住要問的那一個，其他位置看得到（Anki：Hide One, Guess One）</span>
+                            </div>
+                          </label>
+                        </div>
+                        <label className="occ-toggle mt-2">
+                          <input
+                            type="checkbox"
+                            checked={includeLabels}
+                            onChange={(e) => setIncludeLabels(e.target.checked)}
+                          />
+                          在卡片背面（Back Extra）列出遮罩的答案文字（只會出現在背面，正面不會顯示）
+                        </label>
+                      </div>
+
+                      {occlusionImage ? (
+                        <div className="mb-4">
+                          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <span className="field-label mb-0">
+                              ✏️ 編輯遮罩：{occlusionImage.filename}（第 {occlusionImageIndex + 1} / {includedImages.length} 張）
+                            </span>
+                            <div className="row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                disabled={occlusionImageIndex <= 0}
+                                onClick={() => setActiveId(includedImages[occlusionImageIndex - 1]?.localId ?? null)}
+                              >
+                                ◀ 上一張
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                disabled={occlusionImageIndex >= includedImages.length - 1}
+                                onClick={() => setActiveId(includedImages[occlusionImageIndex + 1]?.localId ?? null)}
+                              >
+                                下一張 ▶
+                              </button>
+                            </div>
+                          </div>
+                          <OcclusionMaskEditor
+                            key={occlusionImage.localId}
+                            imageUrl={occlusionImage.url}
+                            masks={occlusionImage.masks}
+                            suggestions={occlusionImage.suggestions}
+                            onMasksChange={(masks) => updateImage(occlusionImage.localId, { masks })}
+                            onSuggestionsChange={(suggestions) =>
+                              updateImage(occlusionImage.localId, { suggestions })
+                            }
+                          />
+                        </div>
+                      ) : (
+                        <p className="instruction-text">先選取圖片並勾選納入匯出，這裡就會出現遮罩編輯器。</p>
+                      )}
+
                       <div className="table-container">
                         <table className="editable-table">
                           <thead>
                             <tr>
-                              <th style={{ width: '20%' }}>縮圖</th>
-                              <th style={{ width: '35%' }}>檔名 (Header / Image)</th>
-                              <th style={{ width: '45%' }}>備註 (Back Extra)</th>
+                              <th style={{ width: '16%' }}>縮圖</th>
+                              <th style={{ width: '24%' }}>檔名 (Image)</th>
+                              <th style={{ width: '14%' }}>遮罩</th>
+                              <th style={{ width: '32%' }}>備註 (Back Extra)</th>
+                              <th style={{ width: '14%' }}>操作</th>
                             </tr>
                           </thead>
                           <tbody>
                             {includedImages.map((img) => (
-                              <tr key={img.localId}>
+                              <tr
+                                key={img.localId}
+                                className={img.localId === occlusionImage?.localId ? 'table-row-active' : ''}
+                              >
                                 <td>
                                   {/* eslint-disable-next-line @next/next/no-img-element */}
                                   <img className="mcq-table-thumb" src={img.url} alt="" />
                                 </td>
                                 <td>{img.filename}</td>
+                                <td>
+                                  {img.masks.length === 0 ? (
+                                    <span className="text-danger">尚未畫</span>
+                                  ) : (
+                                    <span>
+                                      {img.masks.length} 個 / {countOcclusionCards(img.masks)} 張卡
+                                    </span>
+                                  )}
+                                  {img.suggestions.length > 0 && (
+                                    <div className="field-hint">{img.suggestions.length} 個建議待確認</div>
+                                  )}
+                                </td>
                                 <td>
                                   <textarea
                                     className="cell-input"
@@ -988,6 +1211,14 @@ export default function SlidesWizardPage() {
                                     value={img.notes}
                                     onChange={(e) => updateImage(img.localId, { notes: e.target.value })}
                                   />
+                                </td>
+                                <td>
+                                  <button
+                                    onClick={() => setActiveId(img.localId)}
+                                    className="btn btn-secondary btn-xs"
+                                  >
+                                    編輯遮罩
+                                  </button>
                                 </td>
                               </tr>
                             ))}
@@ -997,7 +1228,7 @@ export default function SlidesWizardPage() {
                       <div className="mt-3">
                         <label className="field-label">🏷️ 這批卡片的用途標籤</label>
                         <input
-                          placeholder="方便日後在歷史紀錄搜尋"
+                          placeholder="方便日後在歷史紀錄搜尋，也是匯出 .apkg / 存入 Anki 時的牌組名稱"
                           value={purpose}
                           onChange={(e) => setPurpose(e.target.value)}
                           className="field-input mb-3"
@@ -1006,7 +1237,9 @@ export default function SlidesWizardPage() {
 
                       <div className="flex items-center justify-between flex-wrap gap-3">
                         <span className="instruction-text">
-                          {includedImages.length === 0 ? '先選取圖片並勾選納入匯出，這裡就會自動整理。' : ''}
+                          {includedImages.length === 0
+                            ? '先選取圖片並勾選納入匯出，這裡就會自動整理。'
+                            : `共 ${totalMaskCount} 個遮罩、${totalOcclusionCards} 張卡片`}
                         </span>
                         <div className="row-actions">
                           <button
@@ -1017,8 +1250,15 @@ export default function SlidesWizardPage() {
                           >
                             {userReady && !user ? '🔒' : '🔖'} {saving ? '存入中...' : '存入紀錄'}
                           </button>
-                          <button onClick={handleDownloadOcclusionCsv} className="btn btn-success">
-                            📄 匯出 Image Occlusion 匯入檔 (CSV)
+                          <button
+                            onClick={() => void handleDownloadApkg()}
+                            disabled={exportingApkg}
+                            className="btn btn-success"
+                          >
+                            {exportingApkg ? '⏳ 匯出中...' : '📦 下載 .apkg（含圖片）'}
+                          </button>
+                          <button onClick={handleDownloadOcclusionCsv} className="btn btn-secondary">
+                            📄 匯出 CSV
                           </button>
                           <SaveToAnkiButton
                             saveCards={async (deckName) => {
@@ -1043,8 +1283,8 @@ export default function SlidesWizardPage() {
                         </p>
                       )}
                       <p className="mt-2 text-xs text-text-secondary">
-                        Image Occlusion 卡片存入 Anki 後還沒有真正的遮罩範圍，請在 Anki 打開每一張筆記，用內建的
-                        遮罩編輯器畫出實際的遮蓋範圍（跟用 CSV 手動匯入的結果一樣，只是省了手動匯入這一步）。
+                        「存入 Anki」與 CSV 也會帶上你畫好的遮罩；還沒畫遮罩的圖片會沿用舊做法（放一個預設遮罩／佔位文字），需要在
+                        Anki 裡自己調整。
                       </p>
                     </div>
                   )}
@@ -1059,7 +1299,14 @@ export default function SlidesWizardPage() {
             </section>
 
             <section className="panel-right">
-              <SlidesSimulator key={`${effectiveActiveId}-${mode}`} mode={mode} card={simulatorCard} />
+              <SlidesSimulator
+                key={`${focusImage?.localId ?? 'none'}-${mode}`}
+                mode={mode}
+                card={simulatorCard}
+                masks={focusImage?.masks ?? []}
+                occlusionMode={occlusionMode}
+                backExtra={focusImage ? buildBackExtra(focusImage.notes, focusImage.masks, includeLabels) : ''}
+              />
 
               {mode === 'occlusion' && (
                 <div className="card-panel mt-4">
@@ -1068,25 +1315,29 @@ export default function SlidesWizardPage() {
                   </div>
                   <div className="panel-body">
                     <p className="instruction-text">
-                      Image Occlusion 模式用的是 Anki 內建的 Image Occlusion 筆記類型，不需要自己建立模板。匯入 CSV
-                      時，請在 Anki 的匯入畫面把「筆記類型」選成 Image Occlusion，並確認欄位對應順序如下：
+                      Image Occlusion 模式用的是 Anki 內建的 Image Occlusion 筆記類型（Anki 23.10 以上、AnkiMobile
+                      都支援），不需要自己建立模板。最簡單的方式是「下載 .apkg」：圖片和遮罩都打包在裡面，用 Anki
+                      打開檔案就會匯入。
                     </p>
+                    <p className="instruction-text">如果改用 CSV 匯入，請把「筆記類型」選成 Image Occlusion，欄位順序如下：</p>
                     <div className="fields-list">
                       <div className="field-item">
                         <code>1. Occlusion</code>
-                        <span className="field-desc">已帶入「尚未框選：檔名」佔位文字（不能留空）</span>
+                        <span className="field-desc">
+                          遮罩資料（{'{{c1::image-occlusion:rect:...}}'}）；沒畫遮罩的圖片是「尚未框選：檔名」佔位文字
+                        </span>
                       </div>
                       <div className="field-item">
                         <code>2. Image</code>
-                        <span className="field-desc">已自動帶入 &lt;img src=&quot;檔名&quot;&gt;</span>
+                        <span className="field-desc">已自動帶入 &lt;img src=&quot;檔名&quot;&gt;（CSV 需要自己把圖片放進 Anki 媒體庫）</span>
                       </div>
                       <div className="field-item">
                         <code>3. Header</code>
-                        <span className="field-desc">留空</span>
+                        <span className="field-desc">留空（會顯示在正面，所以不放任何答案）</span>
                       </div>
                       <div className="field-item">
                         <code>4. Back Extra</code>
-                        <span className="field-desc">已自動帶入你填的備註</span>
+                        <span className="field-desc">你填的備註；有勾選時再加上遮罩答案（只在背面）</span>
                       </div>
                       <div className="field-item">
                         <code>5. Comments</code>

@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import { renderCardHtml } from '@/lib/convert-math-delimiters'
-import { stripExtension } from '@/lib/slide-filename'
+import { assignOrdinals } from '@/lib/image-occlusion/occlusion-string'
+import type { OcclusionMask, OcclusionMode } from '@/lib/image-occlusion/types'
+import OcclusionPreview from '@/components/occlusion-preview'
 import '../mcq/anki-simulator.css'
 
 const OPTION_KEYS = ['optionA', 'optionB', 'optionC', 'optionD', 'optionE', 'optionF'] as const
@@ -40,12 +42,23 @@ declare global {
 export default function SlidesSimulator({
   mode,
   card,
+  masks = [],
+  occlusionMode = 'hide-all-guess-one',
+  backExtra = '',
 }: {
   mode: 'mcq' | 'occlusion'
   card: SlideSimCard | null
+  masks?: OcclusionMask[]
+  occlusionMode?: OcclusionMode
+  // Image Occlusion 背面的 Back Extra（已經組好的 HTML：備註＋使用者勾選時的答案）
+  backExtra?: string
 }) {
   const [flipped, setFlipped] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
+  const [chosenOrdinal, setChosenOrdinal] = useState<number | null>(null)
+  const ordinals = [...new Set(assignOrdinals(masks).map((m) => m.ordinal))].sort((a, b) => a - b)
+  const activeOrdinal =
+    chosenOrdinal !== null && ordinals.includes(chosenOrdinal) ? chosenOrdinal : (ordinals[0] ?? null)
 
   useEffect(() => {
     if (window.MathJax?.typesetPromise) {
@@ -87,6 +100,23 @@ export default function SlidesSimulator({
           🔄 翻轉卡片（Space）
         </button>
       </div>
+      {mode === 'occlusion' && ordinals.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 px-6 pt-4 text-sm text-text-secondary">
+          預覽第
+          <select
+            className="model-select"
+            value={activeOrdinal ?? ''}
+            onChange={(e) => setChosenOrdinal(Number(e.target.value))}
+          >
+            {ordinals.map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </select>
+          張卡（共 {ordinals.length} 張）
+        </div>
+      )}
       <div className="panel-body flex items-center justify-center py-6">
         <div
           className={`anki-card-container ${flipped ? 'flipped' : ''}`}
@@ -100,7 +130,12 @@ export default function SlidesSimulator({
               ) : mode === 'mcq' ? (
                 <McqFront card={card} selected={selected} onToggle={toggleOption} />
               ) : (
-                <OcclusionFront card={card} />
+                <OcclusionFront
+                  card={card}
+                  masks={masks}
+                  occlusionMode={occlusionMode}
+                  activeOrdinal={activeOrdinal}
+                />
               )}
             </div>
 
@@ -111,7 +146,13 @@ export default function SlidesSimulator({
               ) : mode === 'mcq' ? (
                 <McqBack card={card} selected={selected} />
               ) : (
-                <OcclusionBack card={card} />
+                <OcclusionBack
+                  card={card}
+                  masks={masks}
+                  occlusionMode={occlusionMode}
+                  activeOrdinal={activeOrdinal}
+                  backExtra={backExtra}
+                />
               )}
             </div>
           </div>
@@ -230,55 +271,70 @@ function McqBack({ card, selected }: { card: SlideSimCard; selected: string[] })
   )
 }
 
-function OcclusionFront({ card }: { card: SlideSimCard }) {
+interface OcclusionSideProps {
+  card: SlideSimCard
+  masks: OcclusionMask[]
+  occlusionMode: OcclusionMode
+  activeOrdinal: number | null
+}
+
+// 正面只顯示圖片＋遮罩（跟 Anki 官方模板一樣，Header 留空時正面沒有任何文字），
+// 不顯示檔名，避免檔名本身就是答案時在正面洩題。
+function OcclusionFront({ card, masks, occlusionMode, activeOrdinal }: OcclusionSideProps) {
   return (
     <>
       <div className="sim-badge-container">
         <span className="sim-card-type-badge">Image Occlusion</span>
         <span className="sim-card-tag">Front (正面)</span>
       </div>
-      <div className="occlusion-image-wrap">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={card.url}
-          alt=""
-          onError={(e) => {
-            if (card.fallbackUrl && e.currentTarget.src !== card.fallbackUrl) {
-              e.currentTarget.src = card.fallbackUrl
-            }
-          }}
+      <div className="occlusion-image-wrap flex justify-center">
+        <OcclusionPreview
+          url={card.url}
+          fallbackUrl={card.fallbackUrl}
+          masks={masks}
+          mode={occlusionMode}
+          activeOrdinal={activeOrdinal ?? undefined}
+          side="front"
         />
       </div>
-      <div className="sim-question">{stripExtension(card.filename)}</div>
-      <div className="sim-tip">提示：遮蓋範圍需要匯入 Anki 後手動框選，這裡只預覽圖片與標題是否正確</div>
+      <div className="sim-tip">
+        {activeOrdinal === null
+          ? '提示：還沒有畫任何遮罩，在左邊的遮罩編輯器拖曳就能新增'
+          : occlusionMode === 'hide-all-guess-one'
+            ? '紅色是這張卡要考的位置，黃色是其他卡片的遮罩（全部遮、只考一個）'
+            : '紅色是這張卡要考的位置，其他位置不遮（只遮一個）'}
+      </div>
     </>
   )
 }
 
-function OcclusionBack({ card }: { card: SlideSimCard }) {
+function OcclusionBack({
+  card,
+  masks,
+  occlusionMode,
+  activeOrdinal,
+  backExtra,
+}: OcclusionSideProps & { backExtra: string }) {
   return (
     <>
       <div className="sim-badge-container">
         <span className="sim-card-type-badge">Image Occlusion</span>
         <span className="sim-card-tag">Back (背面)</span>
       </div>
-      <div className="occlusion-image-wrap">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={card.url}
-          alt=""
-          onError={(e) => {
-            if (card.fallbackUrl && e.currentTarget.src !== card.fallbackUrl) {
-              e.currentTarget.src = card.fallbackUrl
-            }
-          }}
+      <div className="occlusion-image-wrap flex justify-center">
+        <OcclusionPreview
+          url={card.url}
+          fallbackUrl={card.fallbackUrl}
+          masks={masks}
+          mode={occlusionMode}
+          activeOrdinal={activeOrdinal ?? undefined}
+          side="back"
         />
       </div>
-      <div className="sim-question">{stripExtension(card.filename)}</div>
-      {card.notes && (
+      {backExtra && (
         <div className="sim-explanation">
-          <div className="sim-explanation-title">備註 (Back Extra)</div>
-          <div className="sim-explanation-content">{card.notes}</div>
+          <div className="sim-explanation-title">Back Extra</div>
+          <div className="sim-explanation-content" dangerouslySetInnerHTML={{ __html: backExtra }} />
         </div>
       )}
     </>

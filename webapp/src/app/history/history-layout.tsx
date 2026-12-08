@@ -24,6 +24,7 @@ import {
 } from '@/lib/anki-connect'
 import DeleteHistoryButton from './delete-history-button'
 import DownloadCsvButton from './download-csv-button'
+import DownloadApkgButton from './download-apkg-button'
 import SaveToAnkiButton from '@/components/save-to-anki-button'
 import McqCardItem from './mcq-card-item'
 import HistoryCardItem from './history-card-item'
@@ -78,6 +79,9 @@ export default function HistoryLayout({ records }: { records: HistoryRecord[] })
       (selected.cards as OcclusionCard[]).map(async (card) => ({
         filename: card.filename,
         notes: card.notes,
+        masks: card.masks,
+        occlusionMode: card.occlusionMode,
+        includeLabels: card.includeLabels,
         image: {
           filename: card.filename,
           base64: await fetchImageAsBase64(`/api/google-drive/image/${card.driveFileId}`),
@@ -126,6 +130,12 @@ export default function HistoryLayout({ records }: { records: HistoryRecord[] })
             </div>
             <div className="flex items-center gap-2">
               <DownloadCsvButton source={selected.source} cards={selected.cards} />
+              {selected.source === 'slides-occlusion' && (
+                <DownloadApkgButton
+                  cards={selected.cards as OcclusionCard[]}
+                  deckName={selected.purpose?.trim() || 'AnkiGen Hub'}
+                />
+              )}
               {(selected.source === 'mcq' || selected.source === 'slides-mcq') && (
                 <SaveToAnkiButton
                   saveCards={async (deckName) => {
@@ -165,8 +175,8 @@ export default function HistoryLayout({ records }: { records: HistoryRecord[] })
 
           {selected.source === 'slides-occlusion' && (
             <p className="mb-3 text-xs text-text-secondary">
-              Image Occlusion 卡片存入 Anki 後還沒有真正的遮罩範圍，請在 Anki 打開每一張筆記，用內建的遮罩編輯器
-              畫出實際的遮蓋範圍（跟用 CSV 手動匯入的結果一樣，只是省了手動匯入這一步）。
+              在網站上畫好遮罩的圖片，下載 .apkg、匯出 CSV 或存入 Anki 都會直接帶上遮罩。舊紀錄或沒畫遮罩的圖片存入
+              Anki 後只有一個預設的遮罩範圍，請在 Anki 打開筆記，用內建的遮罩編輯器調整。
             </p>
           )}
 

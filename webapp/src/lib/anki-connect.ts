@@ -17,6 +17,9 @@ import {
   ANKI_CLOZE_FRONT_TEMPLATE,
   ANKI_CLOZE_MODEL_NAME,
 } from '@/lib/anki-cloze-templates'
+import { buildBackExtra, buildOcclusionField } from '@/lib/image-occlusion/occlusion-string'
+import { DEFAULT_OCCLUSION_MODE, type OcclusionMask, type OcclusionMode } from '@/lib/image-occlusion/types'
+
 function getClient() {
   return new YankiConnect()
 }
@@ -219,19 +222,26 @@ export interface AnkiOcclusionCardInput {
   filename: string
   notes: string
   image: { filename: string; base64: string }
+  // 在網站上畫好的遮罩；有的話直接寫進 Occlusion 欄位，存進 Anki 就是完成的卡片
+  masks?: OcclusionMask[]
+  occlusionMode?: OcclusionMode
+  includeLabels?: boolean
 }
 
 // Occlusion 欄位其實是 cloze 欄位（卡片模板用 {{cloze:Occlusion}}），Anki 用
 // 裡面有沒有 {{c1::...}} 這種 cloze 標記來決定要不要產生卡片——純文字的提示字
 // 樣（例如「尚未框選：xxx」）沒有 cloze 標記，Anki 會直接拒絕整張筆記（實際
 // 測試證實：canAddNotesWithErrorDetail 回報 "cannot create note for unknown
-// reason"）。遮罩形狀資料的語法是跟 Anki 原始碼（rslib/src/image_occlusion/
-// imageocclusion.rs 的測試）核對過的：{{c1::rect:left=L:top=T:width=W:height=H}}，
-// 座標是相對圖片尺寸的比例（0~1），不是像素。這裡先給一個置中、佔一半大小的
-// 預設遮罩範圍，讓使用者打開筆記時看到看得見、位置合理的起點，再自己調整；
-// 跟現有「匯出 CSV 手動匯入」那條路徑最後需要使用者自己畫遮罩是同一件事，只是
-// 起點從完全空白變成有一個可以直接拖曳調整的預設框。
-const DEFAULT_OCCLUSION_SHAPE = '{{c1::rect:left=0.25:top=0.25:width=0.5:height=0.5}}'
+// reason"）。遮罩形狀資料的語法照 Anki 原始碼：rslib/src/cloze.rs 只有內容以
+// "image-occlusion:" 開頭的 cloze 才會被當成遮罩形狀（否則只是一般文字挖空），
+// 完整格式是 {{c1::image-occlusion:rect:left=L:top=T:width=W:height=H}}<br>，
+// 座標是相對圖片尺寸的比例（0~1），不是像素（見 lib/image-occlusion/occlusion-string.ts）。
+// 使用者沒有在網站上畫遮罩時，先給一個置中、佔一半大小的預設遮罩範圍，讓使用者
+// 打開筆記時看到看得見、位置合理的起點，再自己調整。
+const DEFAULT_OCCLUSION_SHAPE = buildOcclusionField(
+  [{ id: 'default', left: 0.25, top: 0.25, width: 0.5, height: 0.5 }],
+  DEFAULT_OCCLUSION_MODE
+)
 
 // 欄位順序固定是 Occlusion、Image、Header、Back Extra、Comments（跟現有 CSV
 // 匯出用的順序一致），用 modelFieldNames 動態抓真正的欄位名稱、照順序對應，
@@ -245,13 +255,20 @@ export async function addOcclusionCardsToAnki(
   const imageFieldName = fieldNames[1] ?? 'Image'
 
   const notes = cards.map((card) => {
-    const values = [
-      DEFAULT_OCCLUSION_SHAPE,
-      '',
-      `尚未框選「${card.filename}」，請調整這個遮蓋範圍的位置與大小`,
-      card.notes,
-      '',
-    ]
+    const masks = card.masks ?? []
+    const occlusion = buildOcclusionField(masks, card.occlusionMode ?? DEFAULT_OCCLUSION_MODE)
+    // 有遮罩：Occlusion 欄位放真正的遮罩資料，Header 留空（Header 會顯示在正面，
+    // 不能放任何可能洩題的文字），答案只會依使用者設定放進 Back Extra。
+    // 沒有遮罩：維持舊行為，放一個預設的遮罩範圍讓使用者自己在 Anki 裡調整。
+    const values = occlusion
+      ? [occlusion, '', '', buildBackExtra(card.notes, masks, card.includeLabels ?? false), '']
+      : [
+          DEFAULT_OCCLUSION_SHAPE,
+          '',
+          `尚未框選「${card.filename}」，請調整這個遮蓋範圍的位置與大小`,
+          card.notes,
+          '',
+        ]
     const fields: Record<string, string> = {}
     fieldNames.forEach((name, i) => {
       fields[name] = values[i] ?? ''

@@ -1280,6 +1280,323 @@ body {
     display: block;
   }
 
+  /* Image Occlusion 遮罩編輯器 */
+  .occ-editor {
+    border: 1px solid var(--color-panel-border);
+    border-radius: 14px;
+    background-color: var(--color-panel);
+    padding: 14px;
+  }
+
+  .occ-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .occ-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .occ-suggestion-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    border-radius: 10px;
+    font-size: 13px;
+    background-color: var(--color-primary-soft);
+    color: var(--color-accent);
+  }
+
+  .occ-stage-scroll {
+    display: flex;
+    justify-content: center;
+    background-color: var(--color-subtle);
+    border-radius: 10px;
+    padding: 8px;
+  }
+
+  .occ-stage {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    line-height: 0;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    cursor: crosshair;
+    outline: none;
+  }
+
+  .occ-stage:focus-visible {
+    box-shadow: var(--shadow-focus);
+  }
+
+  .occ-stage-img {
+    display: block;
+    max-width: 100%;
+    max-height: 70vh;
+    width: auto;
+    height: auto;
+    pointer-events: none;
+  }
+
+  /* 遮罩跟 Anki 預設的未作答遮罩同色、完全不透明，底下的字不會透出來 */
+  .occ-mask {
+    position: absolute;
+    box-sizing: border-box;
+    background-color: #ffeba2;
+    border: 1px solid #212121;
+    cursor: move;
+    touch-action: none;
+  }
+
+  .occ-mask.grouped {
+    border-style: dashed;
+    border-width: 2px;
+  }
+
+  .occ-mask.selected {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 1px;
+    z-index: 2;
+  }
+
+  .occ-mask.draft {
+    background-color: rgba(255, 235, 162, 0.85);
+    border: 2px dashed var(--color-primary);
+    pointer-events: none;
+  }
+
+  .occ-mask-ordinal {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background-color: var(--color-accent);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
+    pointer-events: none;
+  }
+
+  .occ-handle {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    background-color: #ffffff;
+    border: 2px solid var(--color-primary);
+    border-radius: 3px;
+    touch-action: none;
+  }
+
+  @media (pointer: coarse) {
+    .occ-handle {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+    }
+  }
+
+  .occ-handle-nw {
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    cursor: nwse-resize;
+  }
+
+  .occ-handle-ne {
+    right: 0;
+    top: 0;
+    transform: translate(50%, -50%);
+    cursor: nesw-resize;
+  }
+
+  .occ-handle-sw {
+    left: 0;
+    bottom: 0;
+    transform: translate(-50%, 50%);
+    cursor: nesw-resize;
+  }
+
+  .occ-handle-se {
+    right: 0;
+    bottom: 0;
+    transform: translate(50%, 50%);
+    cursor: nwse-resize;
+  }
+
+  .occ-suggestion {
+    position: absolute;
+    box-sizing: border-box;
+    border: 2px dashed var(--color-primary);
+    background-color: rgba(59, 111, 196, 0.12);
+    pointer-events: none;
+  }
+
+  .occ-suggestion-actions {
+    position: absolute;
+    right: 0;
+    top: 0;
+    display: flex;
+    gap: 2px;
+    transform: translateY(-100%);
+    pointer-events: auto;
+  }
+
+  .occ-suggestion-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+    color: #ffffff;
+    box-shadow: var(--shadow-panel-sm);
+    cursor: pointer;
+  }
+
+  .occ-suggestion-btn.accept {
+    background-color: var(--color-success);
+  }
+
+  .occ-suggestion-btn.reject {
+    background-color: var(--color-danger);
+  }
+
+  @media (pointer: coarse) {
+    .occ-suggestion-btn {
+      width: 30px;
+      height: 30px;
+      font-size: 14px;
+    }
+  }
+
+  .occ-mask-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+
+  .occ-mask-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+  }
+
+  .occ-mask-row.selected {
+    border-color: var(--color-primary);
+    background-color: var(--color-primary-soft);
+  }
+
+  .occ-mask-row-badge {
+    flex-shrink: 0;
+    min-width: 34px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--color-accent);
+  }
+
+  .occ-group-tag {
+    flex-shrink: 0;
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background-color: var(--color-primary-soft);
+    color: var(--color-primary);
+  }
+
+  .occ-mode-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+  }
+
+  .occ-mode-option {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border: 1px solid var(--color-field-border);
+    border-radius: 10px;
+    cursor: pointer;
+    font-size: 13px;
+    background-color: var(--color-panel);
+  }
+
+  .occ-mode-option.active {
+    border-color: var(--color-primary);
+    background-color: var(--color-primary-soft);
+  }
+
+  .occ-mode-option strong {
+    display: block;
+    font-size: 14px;
+    color: var(--color-text-primary);
+  }
+
+  .occ-mode-option span {
+    color: var(--color-text-secondary);
+  }
+
+  /* 模擬器／歷史紀錄裡的遮罩預覽：外框貼齊圖片本身，百分比定位才會對齊 */
+  .occ-preview-frame {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    line-height: 0;
+  }
+
+  .occ-preview-frame img {
+    display: block;
+    max-width: 100%;
+    max-height: 260px;
+    width: auto;
+    height: auto;
+  }
+
+  .occ-preview-mask {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px solid #212121;
+  }
+
+  .occ-preview-mask.active {
+    background-color: #ff8e8e;
+  }
+
+  .occ-preview-mask.inactive {
+    background-color: #ffeba2;
+  }
+
+  .occ-preview-mask.highlight {
+    background-color: transparent;
+    border: 2px solid #ff8e8e;
+  }
+
   /* 頁首 */
   .brand-mark {
     display: inline-flex;

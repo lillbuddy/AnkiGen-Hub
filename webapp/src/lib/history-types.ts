@@ -1,4 +1,6 @@
 // 共用型別：history_records 資料表的卡片內容。
+import type { OcclusionMask, OcclusionMode } from '@/lib/image-occlusion/types'
+
 // McqCard：純文字選擇題（source = 'mcq'），沒有圖片。
 export interface McqCard {
   questionText: string
@@ -23,10 +25,15 @@ export interface DriveImageFields {
 // SlidesMcqCard：圖片選擇題（source = 'slides-mcq'）。
 export interface SlidesMcqCard extends McqCard, DriveImageFields {}
 
-// OcclusionCard：Image Occlusion（source = 'slides-occlusion'），只有圖片和備註，
-// 沒有題目/選項/答案——實際的遮蓋框線要在 Anki 裡手動畫。
+// OcclusionCard：Image Occlusion（source = 'slides-occlusion'），圖片、備註，以及
+// 在網站上畫好的遮罩（0–1 比例座標）。遮罩相關欄位都是選填：舊的歷史紀錄沒有
+// 這些欄位，照舊需要在 Anki 裡手動畫。全部存在既有的 cards JSONB 欄位裡，不需要
+// 改資料表結構。
 export interface OcclusionCard extends DriveImageFields {
   notes: string
+  masks?: OcclusionMask[]
+  occlusionMode?: OcclusionMode
+  includeLabels?: boolean
 }
 
 // ClozeCard：克漏字卡片（source = 'cloze'），給想背單字的使用者用。sentence 裡

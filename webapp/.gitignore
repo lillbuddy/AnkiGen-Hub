@@ -40,3 +40,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# 由 scripts/copy-static-assets.mjs 從 node_modules 複製（predev / prebuild 自動執行）
+/public/vendor/
+
+# scripts/make-sample-apkg.ts 產生的範例 .apkg
+/tmp-sample/

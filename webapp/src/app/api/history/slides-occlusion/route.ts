@@ -3,6 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { refreshAccessToken } from '@/lib/google-drive/oauth'
 import { uploadFile } from '@/lib/google-drive/drive-client'
 import { getOrCreateAppFolderId } from '@/lib/google-drive/app-folder'
+import { sanitizeMasks, sanitizeOcclusionMode } from '@/lib/image-occlusion/sanitize'
 
 interface CardMeta {
   filename: string
@@ -11,6 +12,21 @@ interface CardMeta {
   // 不用再上傳，直接沿用這兩個 ID。
   driveFileId?: string
   drivePreviewFileId?: string
+  // 在網站上畫好的遮罩（選填）。跟其他卡片資料一起存在既有的 cards JSONB 欄位，
+  // 不需要改資料表結構。
+  masks?: unknown
+  occlusionMode?: unknown
+  includeLabels?: unknown
+}
+
+function occlusionFields(meta: CardMeta) {
+  const masks = sanitizeMasks(meta.masks)
+  const occlusionMode = sanitizeOcclusionMode(meta.occlusionMode)
+  return {
+    ...(masks.length > 0 ? { masks } : {}),
+    ...(occlusionMode ? { occlusionMode } : {}),
+    ...(meta.includeLabels === true ? { includeLabels: true } : {}),
+  }
 }
 
 function getExtension(filename: string) {
@@ -20,7 +36,7 @@ function getExtension(filename: string) {
 
 // 收「Image Occlusion」這個工具存入歷史紀錄的請求：把每張圖的原始檔+預覽圖上傳到
 // 使用者的 Google Drive，再把整批卡片的資料存進 history_records。
-// 沒有題目/選項/答案，只有圖片和備註——實際的遮蓋框線要在 Anki 裡手動畫。
+// 沒有題目/選項/答案，只有圖片、備註和（選填的）遮罩資料。
 export async function POST(request: Request) {
   const supabase = await createClient()
   const {
@@ -85,6 +101,7 @@ export async function POST(request: Request) {
             driveFileId: meta.driveFileId,
             drivePreviewFileId: meta.drivePreviewFileId,
             notes: meta.notes,
+            ...occlusionFields(meta),
           }
         }
 
@@ -120,6 +137,7 @@ export async function POST(request: Request) {
           driveFileId: originalUploaded.id,
           drivePreviewFileId: previewUploaded.id,
           notes: meta.notes,
+          ...occlusionFields(meta),
         }
       })
     )
