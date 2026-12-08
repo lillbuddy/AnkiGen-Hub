@@ -11,7 +11,14 @@
 // 資料表結構照 rslib/src/storage/schema11.sql。
 import { strToU8, zipSync, type Zippable } from 'fflate'
 import type { SqlJsStatic } from 'sql.js'
-import { buildImageOcclusionNotetype, IO_NOTETYPE_ID } from './notetype'
+import {
+  BASE91_CHARS,
+  imageContentIdentity,
+  noteKeyIdentity,
+  occurrenceIndexes,
+  stableOcclusionGuid,
+} from './guid'
+import { buildImageOcclusionNotetype, IO_NOTETYPE_ID, IO_NOTETYPE_MOD } from './notetype'
 import {
   buildBackExtra,
   buildOcclusionField,
@@ -28,6 +35,11 @@ export interface ApkgOcclusionImageInput {
   header?: string
   notes?: string
   comments?: string
+  // 選填：這張圖的穩定來源身分（例如歷史紀錄 id + 圖片序號）。有的話用它算 guid，
+  // 取代預設的「圖片位元組 sha256」。目前呼叫端都沒有傳（圖片工具頁存進歷史紀錄前
+  // 沒有穩定 id，而且同一張圖從工具頁和歷史紀錄頁匯出要得到同一個 guid，內容雜湊
+  // 兩邊都拿得到），見 guid.ts。
+  noteKey?: string
 }
 
 export interface BuildApkgOptions {
@@ -125,11 +137,9 @@ CREATE INDEX ix_notes_csum ON notes (csum);
 
 const FIELD_SEPARATOR = '\x1f'
 
-// Anki 的 guid 是 base91 字元組成的隨機字串（rslib/src/notes/mod.rs 用隨機 64-bit
-// 數字做 base91 編碼，長度約 10 個字元），只要求唯一，這裡直接隨機挑 10 個字元。
-const BASE91_CHARS =
-  'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~'
-
+// Anki 的 guid 是 base91 字元組成的字串（rslib/src/notes/mod.rs 用隨機 64-bit 數字做
+// base91 編碼，長度約 10 個字元）。.apkg 匯出已改用 guid.ts 的確定性 guid（重複匯出
+// 會更新同一則筆記），這個隨機版本只是保留給需要「一定是新筆記」的情境。
 export function randomGuid(): string {
   const bytes = new Uint8Array(10)
   globalThis.crypto.getRandomValues(bytes)
@@ -207,7 +217,9 @@ export async function buildImageOcclusionApkg(
   try {
     db.run(SCHEMA11_SQL)
 
-    const notetype = buildImageOcclusionNotetype({ mod: nowSecs, deckId })
+    // notetype 的 mod 固定（IO_NOTETYPE_MOD），不跟著匯出時間走，這樣重新匯入不會蓋掉
+    // 使用者在 Anki 裡改過的 CSS / 模板（見 notetype.ts）。col、deck 的 mod 照舊。
+    const notetype = buildImageOcclusionNotetype({ mod: IO_NOTETYPE_MOD, deckId })
     const conf = {
       activeDecks: [1],
       addToCur: true,
@@ -287,7 +299,18 @@ export async function buildImageOcclusionApkg(
     let noteCount = 0
     let cardCount = 0
 
-    for (const image of options.images) {
+    // guid 的身分與出現序號：對「所有」輸入圖片（包含沒遮罩、會被跳過的）依序計算，
+    // 這樣某張重複圖片暫時沒畫遮罩時，其他張的序號不會跟著位移。
+    const identities = await Promise.all(
+      options.images.map((image) =>
+        image.noteKey != null && image.noteKey !== ''
+          ? noteKeyIdentity(image.noteKey)
+          : imageContentIdentity(image.data)
+      )
+    )
+    const occurrences = occurrenceIndexes(identities)
+
+    for (const [index, image] of options.images.entries()) {
       const ordinals = [...new Set(assignOrdinals(image.masks).map((m) => m.ordinal))].sort((a, b) => a - b)
       if (ordinals.length === 0) {
         // Image Occlusion 是 cloze 類型，沒有任何 cloze 編號的筆記不會產生卡片，
@@ -312,12 +335,21 @@ export async function buildImageOcclusionApkg(
       const sortField = stripHtmlPreservingMediaFilenames(fields[0])
       const csum = await fieldChecksum(fields[0])
 
+      // 確定性 guid（guid.ts）：同一張圖、同一個 mode 重複匯出 → 同一個 guid，Anki 匯入時
+      // 會更新既有筆記而不是新增。note 的 mod 仍然是匯出當下（nowSecs），要比使用者上次
+      // 匯入的那份新，Anki（IfNewer）才會更新欄位。
+      const guid = await stableOcclusionGuid({
+        identity: identities[index],
+        mode: options.mode,
+        occurrence: occurrences[index],
+      })
+
       noteId += 1
       db.run(
         `INSERT INTO notes VALUES (${sqlInt(noteId)}, ?, ${sqlInt(IO_NOTETYPE_ID)}, ${sqlInt(
           nowSecs
         )}, -1, ?, ?, ?, ${sqlInt(csum)}, 0, '')`,
-        [randomGuid(), tagsField, fields.join(FIELD_SEPARATOR), sortField]
+        [guid, tagsField, fields.join(FIELD_SEPARATOR), sortField]
       )
       noteCount++
 

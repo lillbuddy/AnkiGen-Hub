@@ -51,6 +51,28 @@ export const IO_NOTETYPE_ID = 1733616000001
 const IO_TEMPLATE_ID = 1733616000101
 const IO_FIELD_IDS = [1733616000201, 1733616000202, 1733616000203, 1733616000204, 1733616000205]
 
+// 筆記類型在 .apkg 裡的 mod（修改時間，秒）。這是「notetype 結構版本」，刻意固定成一個
+// 很舊的時間（2023-11-14），不要用匯出當下的時間。
+//
+// 原因（rslib/src/import_export/package/apkg/import/notes.rs，Anki 26.09.5）：
+// - import_notetypes()：本機已經有同 id 的筆記類型 → update_or_duplicate_notetype()
+//   （預設沒勾「合併筆記類型」時）。欄位/模板 schema 相同的話，
+//   should_update(update_notetypes, existing.mtime_secs, incoming.mtime_secs) 決定要不要
+//   覆蓋；預設 UpdateCondition::IfNewer 就是 existing.mtime_secs < incoming.mtime_secs。
+//   （有勾合併時走 update_or_merge_notetype() → should_update_notetype()，同樣是比 mtime。）
+// - 以前 mod = 匯出時間，每次匯入都「比較新」，使用者在 Anki 裡改過的 CSS / 模板就被蓋掉。
+//   固定成舊值後，本機的 mtime 一定比它新（第一次匯入時 add_notetype() 會把 mtime 設成
+//   「匯入當下」——已用 Anki 26.09.5 後端實測；使用者改過 CSS 就是改的時間），所以不會被覆蓋。
+// - 第一次匯入（本機沒有這個 id）走 add_notetype()，跟 mtime 無關，照常新增。
+//
+// 之後如果真的改了模板或 CSS 要推給使用者：刻意把這個常數調新（例如改成發布當天的
+// Unix 秒數）。本機 mtime 比它舊的使用者（在那之前第一次匯入、或在那之前改過）會被更新，
+// 包含他們自己改過的 CSS 也會被蓋掉；在那之後才匯入或才改過的使用者保留本機版本——
+// 這是 Anki IfNewer 的語意，沒辦法只更新「沒改過的人」。
+// 注意：只有內容（CSS、模板文字）能這樣更新；上面的筆記類型 / 欄位 / 模板 id 與數量
+// 仍然凍結，改了會讓 schema 不同，Anki 會另外建一個「Image Occlusion++」，舊筆記也對不上。
+export const IO_NOTETYPE_MOD = 1_700_000_000
+
 // rslib/src/image_occlusion/notetype.css（逐字）
 export const IO_CSS = `#image-occlusion-canvas {
     --inactive-shape-color: #ffeba2;
@@ -130,12 +152,15 @@ export interface NotetypeSchema11Json {
   [key: string]: unknown
 }
 
-export function buildImageOcclusionNotetype(opts: { mod: number; deckId?: number | null }): NotetypeSchema11Json {
+// mod 預設是固定的 IO_NOTETYPE_MOD（見上面的說明），只有測試才需要傳別的值。
+export function buildImageOcclusionNotetype(
+  opts: { mod?: number; deckId?: number | null } = {}
+): NotetypeSchema11Json {
   return {
     id: IO_NOTETYPE_ID,
     name: IO_NOTETYPE_NAME,
     type: NOTETYPE_KIND_CLOZE,
-    mod: opts.mod,
+    mod: opts.mod ?? IO_NOTETYPE_MOD,
     usn: -1,
     sortf: 0,
     did: opts.deckId ?? null,

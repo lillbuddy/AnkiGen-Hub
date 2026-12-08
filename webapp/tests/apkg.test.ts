@@ -7,10 +7,12 @@ import {
   IO_CSS,
   IO_FIELD_NAMES,
   IO_NOTETYPE_ID,
+  IO_NOTETYPE_MOD,
   IO_QFMT,
   ORIGINAL_STOCK_KIND_IMAGE_OCCLUSION,
 } from '@/lib/image-occlusion/notetype'
 import { buildBackExtra } from '@/lib/image-occlusion/occlusion-string'
+import { BASE91_CHARS, imageContentIdentity, noteKeyIdentity, stableOcclusionGuid } from '@/lib/image-occlusion/guid'
 import type { OcclusionMask } from '@/lib/image-occlusion/types'
 
 // 1x1 透明 PNG
@@ -206,5 +208,133 @@ describe('Image Occlusion .apkg 建置', () => {
         images: [{ filename: 'a.png', data: PNG, masks: [] }],
       })
     ).rejects.toThrow(/沒有任何圖片畫了遮罩/)
+  })
+
+  describe('穩定 guid 與固定的 notetype mod（重複匯入不重複、不蓋掉使用者的 CSS）', () => {
+    const guidsOf = (db: InstanceType<SqlJsStatic['Database']>) =>
+      rows(db, 'SELECT guid FROM notes ORDER BY id').map((n) => n.guid as string)
+
+    it('重複匯出：遮罩、label、tags、牌組名稱、備註、匯出時間不同，guid 仍相同', async () => {
+      const a = await buildAndOpen()
+      const b = await buildAndOpen({
+        deckName: '別的牌組',
+        tags: ['x', 'y'],
+        includeLabelsInBackExtra: true,
+        now: new Date('2027-01-01T00:00:00Z'),
+        images: [
+          {
+            filename: 'renamed.png',
+            data: PNG,
+            masks: [{ ...masks[0], left: 0.5, label: '改過的答案' }, masks[1]],
+            notes: '改過的備註',
+          },
+          { filename: 'no-mask.jpg', data: JPG, masks: [] },
+          { filename: 'heart.png', data: JPG, masks: [masks[2]] },
+        ],
+      })
+      expect(guidsOf(a.db)).toHaveLength(2)
+      expect(guidsOf(b.db)).toEqual(guidsOf(a.db))
+    })
+
+    it('guid = 圖片 sha256 + mode（+ 出現序號），字元都在 base91 字母表內', async () => {
+      const { db } = await buildAndOpen()
+      const guids = guidsOf(db)
+      expect(guids[0]).toBe(
+        await stableOcclusionGuid({ identity: await imageContentIdentity(PNG), mode: 'hide-all-guess-one' })
+      )
+      // 預設的第 3 張圖跟被跳過的 no-mask.jpg 位元組相同（都是 JPG），所以是出現序號 1
+      expect(guids[1]).toBe(
+        await stableOcclusionGuid({ identity: await imageContentIdentity(JPG), mode: 'hide-all-guess-one', occurrence: 1 })
+      )
+      for (const g of guids) {
+        expect(g.length).toBeGreaterThanOrEqual(1)
+        expect(g.length).toBeLessThanOrEqual(10)
+        expect([...g].every((c) => BASE91_CHARS.includes(c))).toBe(true)
+      }
+    })
+
+    it('不同圖片 → 不同 guid；不同 mode → 不同 guid', async () => {
+      const allMode = guidsOf((await buildAndOpen()).db)
+      const oneMode = guidsOf((await buildAndOpen({ mode: 'hide-one-guess-one' })).db)
+      expect(new Set(allMode).size).toBe(2)
+      expect(oneMode.filter((g) => allMode.includes(g))).toEqual([])
+    })
+
+    it('同一次匯出內位元組相同的圖片 → 不同 guid（出現序號）', async () => {
+      const { db } = await buildAndOpen({
+        images: [
+          { filename: 'p1.png', data: PNG, masks },
+          { filename: 'p1-copy.png', data: PNG, masks },
+          { filename: 'p1-again.png', data: PNG.slice(), masks },
+        ],
+      })
+      const guids = guidsOf(db)
+      expect(new Set(guids).size).toBe(3)
+      const identity = await imageContentIdentity(PNG)
+      expect(guids[1]).toBe(await stableOcclusionGuid({ identity, mode: 'hide-all-guess-one', occurrence: 1 }))
+      expect(guids[2]).toBe(await stableOcclusionGuid({ identity, mode: 'hide-all-guess-one', occurrence: 2 }))
+    })
+
+    it('出現序號算進被跳過（沒遮罩）的圖片，其他張的 guid 不會位移', async () => {
+      const both = guidsOf(
+        (
+          await buildAndOpen({
+            images: [
+              { filename: 'a.png', data: PNG, masks },
+              { filename: 'b.png', data: PNG, masks },
+            ],
+          })
+        ).db
+      )
+      const firstSkipped = guidsOf(
+        (
+          await buildAndOpen({
+            images: [
+              { filename: 'a.png', data: PNG, masks: [] },
+              { filename: 'b.png', data: PNG, masks },
+            ],
+          })
+        ).db
+      )
+      expect(firstSkipped).toEqual([both[1]])
+    })
+
+    it('noteKey 有給就取代圖片雜湊', async () => {
+      const { db } = await buildAndOpen({
+        images: [
+          { filename: 'a.png', data: PNG, masks, noteKey: 'record-1:0' },
+          { filename: 'b.png', data: JPG, masks, noteKey: 'record-1:0' },
+          { filename: 'c.png', data: PNG, masks, noteKey: '' },
+        ],
+      })
+      const guids = guidsOf(db)
+      expect(guids[0]).toBe(
+        await stableOcclusionGuid({ identity: noteKeyIdentity('record-1:0'), mode: 'hide-all-guess-one' })
+      )
+      // 相同 noteKey 也會用出現序號區分
+      expect(guids[1]).toBe(
+        await stableOcclusionGuid({ identity: noteKeyIdentity('record-1:0'), mode: 'hide-all-guess-one', occurrence: 1 })
+      )
+      // 空字串視為沒給，退回圖片雜湊
+      expect(guids[2]).toBe(
+        await stableOcclusionGuid({ identity: await imageContentIdentity(PNG), mode: 'hide-all-guess-one' })
+      )
+    })
+
+    it('notetype mod 是固定常數，不隨 now 改變；note / card mod 仍是匯出當下', async () => {
+      expect(IO_NOTETYPE_MOD).toBe(1_700_000_000)
+      for (const iso of ['2026-12-08T00:00:00Z', '2030-05-05T12:34:56Z']) {
+        const now = new Date(iso)
+        const nowSecs = Math.floor(now.getTime() / 1000)
+        const { db } = await buildAndOpen({ now })
+        const [col] = rows(db, 'SELECT mod, models FROM col')
+        const nt = JSON.parse(col.models as string)[String(IO_NOTETYPE_ID)]
+        expect(nt.mod).toBe(IO_NOTETYPE_MOD)
+        // col.mod 照舊用匯出時間（毫秒），不必動
+        expect(col.mod).toBe(now.getTime())
+        expect(rows(db, 'SELECT mod FROM notes').every((n) => n.mod === nowSecs)).toBe(true)
+        expect(rows(db, 'SELECT mod FROM cards').every((c) => c.mod === nowSecs)).toBe(true)
+      }
+    })
   })
 })

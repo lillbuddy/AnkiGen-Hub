@@ -693,15 +693,20 @@ export default function SlidesWizardPage() {
     void ensureSavedToHistoryMcq()
   }
 
-  function handleDownloadOcclusionCsv() {
+  async function handleDownloadOcclusionCsv() {
     if (includedImages.length === 0) {
       setMessage({ type: 'error', text: '請先選取並勾選至少一張圖片' })
       return
     }
-    downloadCsv(
-      `ankigen_slides_image_occlusion_${formattedDate()}.csv`,
-      buildSlidesOcclusionCsv(includedImages, { mode: occlusionMode, includeLabels, tags: exportTags })
-    )
+    // buildSlidesOcclusionCsv 用 Web Crypto 算每則筆記的 guid，是非同步的
+    let content: string
+    try {
+      content = await buildSlidesOcclusionCsv(includedImages, { mode: occlusionMode, includeLabels, tags: exportTags })
+    } catch (error) {
+      setMessage({ type: 'error', text: `CSV 產生失敗：${error instanceof Error ? error.message : String(error)}` })
+      return
+    }
+    downloadCsv(`ankigen_slides_image_occlusion_${formattedDate()}.csv`, content)
     setRecentTags(rememberRecentTags(exportTags))
     void ensureSavedToHistoryOcclusion()
   }
@@ -1327,7 +1332,7 @@ export default function SlidesWizardPage() {
                           >
                             {exportingApkg ? '⏳ 匯出中...' : '📦 下載 .apkg（含圖片）'}
                           </button>
-                          <button onClick={handleDownloadOcclusionCsv} className="btn btn-secondary">
+                          <button onClick={() => void handleDownloadOcclusionCsv()} className="btn btn-secondary">
                             📄 匯出 CSV
                           </button>
                           <SaveToAnkiButton

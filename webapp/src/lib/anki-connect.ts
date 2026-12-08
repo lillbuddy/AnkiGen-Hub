@@ -275,6 +275,19 @@ export async function ensureImageOcclusionModelAvailable(): Promise<ImageOcclusi
 // Occlusion 欄位是 cloze 欄位：沒有 {{c1::...}} 的話 Anki 會拒收整則筆記
 // （canAddNotesWithErrorDetail 回報 "cannot create note for unknown reason"），所以
 // 沒畫遮罩的圖片會放一個預設遮罩。
+//
+// 重複存入的現況（跟 .apkg / CSV 不同，這裡「沒有」穩定 guid）：AnkiConnect 的 addNote
+// 不能指定 guid，Anki 會給隨機 guid；options.allowDuplicate = true，所以每按一次「存入
+// Anki」就是新增一批筆記（Anki 本身的重複判斷看第一欄 Occlusion 字串，編輯過遮罩後本來
+// 也會被當成不同筆記）。
+// 評估過「先 findNotes 找既有筆記、再 updateNoteFields」，目前刻意不做：
+// - 只能靠搜尋 Image 欄位裡的媒體檔名當 key，欄位名稱會被翻譯（例如「影像」），檔名
+//   還要跳脫 Anki 搜尋語法（* _ : " 等），而且得改成「內容雜湊前綴」的檔名才唯一。
+// - 兩種 mode 要各自一則筆記，key 還得把 mode 編進檔名或另一個欄位。
+// - updateNoteFields 是無條件覆蓋，沒有 .apkg 匯入那種「較新才更新」，會蓋掉使用者在
+//   Anki 遮罩編輯器裡改過的遮罩；牌組也不會跟著變。
+// - 多一輪查詢＋逐則更新的網路呼叫與部分失敗處理，只能用 mock 測，風險大於收益。
+// 需要「重新匯出 = 更新同一則筆記」時，請用 .apkg（或 CSV）匯出。
 export async function addOcclusionCardsToAnki(
   deckName: string,
   cards: AnkiOcclusionCardInput[],
