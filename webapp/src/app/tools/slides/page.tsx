@@ -37,6 +37,7 @@ import {
   type OcclusionMode,
 } from '@/lib/image-occlusion/types'
 import { downloadOcclusionApkg, fetchImageBytes } from '@/lib/image-occlusion/download-apkg'
+import { loadRecentTags, parseTags, rememberRecentTags } from '@/lib/image-occlusion/tags'
 
 const DISTRACTOR_TARGET_FIELDS = ['optionB', 'optionC', 'optionD'] as const
 const DEFAULT_PROMPT = '這張圖片顯示的是什麼？'
@@ -143,12 +144,22 @@ export default function SlidesWizardPage() {
   const [includeLabels, setIncludeLabels] = useState(false)
   const [pdfProgress, setPdfProgress] = useState<string | null>(null)
   const [exportingApkg, setExportingApkg] = useState(false)
+  // 匯出筆記的 Anki tags（.apkg、CSV、存入 Anki 都會帶），原始輸入字串＋解析結果
+  const [tagsInput, setTagsInput] = useState('')
+  const [recentTags, setRecentTags] = useState<string[]>([])
+  const exportTags = parseTags(tagsInput)
 
   useEffect(() => {
     // localStorage 只在瀏覽器端讀得到，故意等 mount 後才讀，讓使用者用過一次的
     // key 之後打開頁面就自動帶出來，不用每次都重打。
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setApiKey(getSavedGeminiApiKey())
+  }, [])
+
+  useEffect(() => {
+    // 最近用過的 tags 存在 localStorage，一樣等 mount 後才讀。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRecentTags(loadRecentTags())
   }, [])
 
   useEffect(() => {
@@ -585,6 +596,7 @@ export default function SlidesWizardPage() {
       purpose,
       occlusionMode,
       includeLabels,
+      tags: exportTags,
       rows: includedImages.map((c) => ({
         filename: c.filename,
         notes: c.notes,
@@ -622,6 +634,7 @@ export default function SlidesWizardPage() {
             masks: c.masks,
             occlusionMode,
             includeLabels,
+            tags: exportTags,
             ...(c.kind === 'reused'
               ? { driveFileId: c.driveFileId, drivePreviewFileId: c.drivePreviewFileId }
               : {}),
@@ -687,8 +700,9 @@ export default function SlidesWizardPage() {
     }
     downloadCsv(
       `ankigen_slides_image_occlusion_${formattedDate()}.csv`,
-      buildSlidesOcclusionCsv(includedImages, { mode: occlusionMode, includeLabels })
+      buildSlidesOcclusionCsv(includedImages, { mode: occlusionMode, includeLabels, tags: exportTags })
     )
+    setRecentTags(rememberRecentTags(exportTags))
     void ensureSavedToHistoryOcclusion()
   }
 
@@ -704,6 +718,7 @@ export default function SlidesWizardPage() {
         deckName: purpose.trim() || 'AnkiGen Hub',
         mode: occlusionMode,
         includeLabels,
+        tags: exportTags,
         downloadFilename: `ankigen_image_occlusion_${formattedDate()}.apkg`,
         images: includedImages.map((img) => ({
           filename: img.filename,
@@ -723,6 +738,7 @@ export default function SlidesWizardPage() {
         type: 'ok',
         text: `已匯出 .apkg：${result.noteCount} 則筆記、${result.cardCount} 張卡片${skippedText}。用 Anki 打開這個檔案即可匯入。`,
       })
+      setRecentTags(rememberRecentTags(exportTags))
       void ensureSavedToHistoryOcclusion()
     } catch (error) {
       setMessage({ type: 'error', text: error instanceof Error ? error.message : String(error) })
@@ -1120,6 +1136,10 @@ export default function SlidesWizardPage() {
                             </div>
                           </label>
                         </div>
+                        <p className="occ-mode-hint">
+                          💡 如果標籤是一個系列、可以用刪去法猜出來（例如 HoxA–HoxD、Ⅰ–Ⅳ），建議用「全部遮、只考一個」比較安全：
+                          其他遮罩在正面也蓋著，就不會從沒被遮到的兄弟標籤推出答案。
+                        </p>
                         <label className="occ-toggle mt-2">
                           <input
                             type="checkbox"
@@ -1231,8 +1251,58 @@ export default function SlidesWizardPage() {
                           placeholder="方便日後在歷史紀錄搜尋，也是匯出 .apkg / 存入 Anki 時的牌組名稱"
                           value={purpose}
                           onChange={(e) => setPurpose(e.target.value)}
-                          className="field-input mb-3"
+                          className="field-input mb-1"
                         />
+                        <p className="occ-mode-hint mb-3">
+                          💡 同一批圖片如果兩種出題方式都要匯出，請用不同的牌組名稱（例如「…::Hide All」和「…::Hide One」）。
+                          匯入同一個牌組的話，每個標籤都會出現兩次。
+                        </p>
+                      </div>
+
+                      <div className="mb-3">
+                        <label className="field-label" htmlFor="occlusion-export-tags">
+                          🔖 Anki 標籤（Tags，選填）
+                        </label>
+                        <input
+                          id="occlusion-export-tags"
+                          placeholder="例如：Bio::Ch20 embryology（用空白或逗號分隔）"
+                          value={tagsInput}
+                          onChange={(e) => setTagsInput(e.target.value)}
+                          className="field-input"
+                        />
+                        <p className="field-hint mt-1">
+                          下載 .apkg、匯出 CSV、存入 Anki 都會把這些標籤加到每一則筆記上。Anki 的標籤不能有空白（空白就是分隔），
+                          階層用 <code>::</code>，例如 <code>Bio::Ch20</code>。
+                        </p>
+                        <div className="occ-tags-preview" aria-live="polite">
+                          {exportTags.length === 0 ? (
+                            <span className="field-hint">目前沒有標籤</span>
+                          ) : (
+                            exportTags.map((tag) => (
+                              <span key={tag} className="occ-tag-chip">
+                                {tag}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                        {recentTags.some((t) => !exportTags.some((e) => e.toLowerCase() === t.toLowerCase())) && (
+                          <div className="occ-tags-preview">
+                            <span className="field-hint">最近用過：</span>
+                            {recentTags
+                              .filter((t) => !exportTags.some((e) => e.toLowerCase() === t.toLowerCase()))
+                              .map((tag) => (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  className="occ-tag-chip occ-tag-chip-recent"
+                                  title="加入這個標籤"
+                                  onClick={() => setTagsInput(parseTags([...exportTags, tag]).join(' '))}
+                                >
+                                  + {tag}
+                                </button>
+                              ))}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center justify-between flex-wrap gap-3">
@@ -1263,9 +1333,10 @@ export default function SlidesWizardPage() {
                           <SaveToAnkiButton
                             saveCards={async (deckName) => {
                               const cards = await getAnkiCardsForOcclusion()
-                              await ensureImageOcclusionModelAvailable()
+                              const model = await ensureImageOcclusionModelAvailable()
                               await ensureDeckExists(deckName)
-                              await addOcclusionCardsToAnki(deckName, cards)
+                              await addOcclusionCardsToAnki(deckName, cards, { tags: exportTags, model })
+                              setRecentTags(rememberRecentTags(exportTags))
                             }}
                             defaultDeckName={purpose || 'AnkiGen Hub'}
                             size="md"
@@ -1324,7 +1395,7 @@ export default function SlidesWizardPage() {
                       <div className="field-item">
                         <code>1. Occlusion</code>
                         <span className="field-desc">
-                          遮罩資料（{'{{c1::image-occlusion:rect:...}}'}）；沒畫遮罩的圖片是「尚未框選：檔名」佔位文字
+                          遮罩資料（{'{{c1::image-occlusion:rect:...}}'}）；沒畫遮罩的圖片是「No masks drawn yet: 檔名」佔位文字
                         </span>
                       </div>
                       <div className="field-item">
@@ -1337,11 +1408,17 @@ export default function SlidesWizardPage() {
                       </div>
                       <div className="field-item">
                         <code>4. Back Extra</code>
-                        <span className="field-desc">你填的備註；有勾選時再加上遮罩答案（只在背面）</span>
+                        <span className="field-desc">你填的備註；有勾選時再加上遮罩答案（只在背面，每張卡只顯示自己的答案）</span>
                       </div>
                       <div className="field-item">
                         <code>5. Comments</code>
                         <span className="field-desc">留空</span>
+                      </div>
+                      <div className="field-item">
+                        <code>6. Tags</code>
+                        <span className="field-desc">
+                          上面填的 Anki 標籤（CSV 檔頭已寫好 #tags column:6，Anki 會自動當成標籤欄）
+                        </span>
                       </div>
                     </div>
                   </div>

@@ -34,6 +34,8 @@ export interface OcclusionCard extends DriveImageFields {
   masks?: OcclusionMask[]
   occlusionMode?: OcclusionMode
   includeLabels?: boolean
+  // 匯出筆記用的 Anki tags（舊紀錄沒有，視為空）
+  tags?: string[]
 }
 
 // ClozeCard：克漏字卡片（source = 'cloze'），給想背單字的使用者用。sentence 裡

@@ -30,6 +30,23 @@ export const NOTETYPE_KIND_CLOZE = 1
 
 // 固定的 ID：同一個使用者重複匯入我們產生的 .apkg 時，Anki 會認得是同一個筆記類型，
 // 不會每次都多出一個新的 Image Occlusion 筆記類型。
+//
+// 為什麼匯入後會叫「Image Occlusion+」（已查 Anki 26.09.5 原始碼，沒有不 hack 的解法）：
+// - rslib/src/import_export/package/apkg/import/notes.rs import_notetypes() /
+//   get_target_notetype()：.apkg 的筆記類型「只用 id」對應到使用者現有的筆記類型，
+//   不看名稱、欄位、originalStockKind 或 originalId（originalId 還會被覆寫成這裡的 id）。
+// - 使用者自己的 stock Image Occlusion 是建立 collection 時產生的，id 是時間戳、欄位
+//   id 是隨機的，每個 collection 都不同，.apkg 不可能事先知道。
+// - 所以第一次匯入時 id 找不到 → add_notetype() → rslib/src/notetype/mod.rs
+//   ensure_notetype_name_unique() 發現名稱（不分大小寫）跟使用者的「Image Occlusion」
+//   撞名，就在後面加 "+"。
+// - 之後再匯入（同一個 id）會沿用同一個「Image Occlusion+」，不會變成「++」；但如果
+//   改了欄位/模板的數量或 id（schema 不同），Anki 會另外建立「Image Occlusion++」。
+//   所以下面這些 id、欄位與模板數量都要視為「凍結」，不要改。
+// originalStockKind = 6 仍然要保留：Anki 的 IO 編輯器靠它（加上欄位數）認得這是
+// Image Occlusion 筆記類型（rslib/src/image_occlusion/notetype.rs），「Image Occlusion+」
+// 才能在 Anki 裡繼續用遮罩編輯器編輯。
+// 想要直接用使用者自己的 Image Occlusion 筆記類型，請用「存入 Anki」（AnkiConnect）。
 export const IO_NOTETYPE_ID = 1733616000001
 const IO_TEMPLATE_ID = 1733616000101
 const IO_FIELD_IDS = [1733616000201, 1733616000202, 1733616000203, 1733616000204, 1733616000205]

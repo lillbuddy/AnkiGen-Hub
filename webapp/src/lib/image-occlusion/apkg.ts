@@ -18,6 +18,7 @@ import {
   assignOrdinals,
   escapeHtml,
 } from './occlusion-string'
+import { joinTagsForNotesTable, parseTags } from './tags'
 import type { OcclusionMask, OcclusionMode } from './types'
 
 export interface ApkgOcclusionImageInput {
@@ -35,6 +36,7 @@ export interface BuildApkgOptions {
   images: ApkgOcclusionImageInput[]
   // 是否把遮罩的答案文字列在 Back Extra（只會出現在背面）
   includeLabelsInBackExtra?: boolean
+  // 每則筆記都會帶上的 Anki tags（會經過 parseTags 清理：去空白、去重、保留 ::）
   tags?: string[]
   // 方便測試固定時間
   now?: Date
@@ -199,8 +201,7 @@ export async function buildImageOcclusionApkg(
   const nowSecs = Math.floor(nowMs / 1000)
   const deckName = options.deckName.trim() || 'AnkiGen Hub'
   const deckId = deckIdFromName(deckName)
-  const tags = (options.tags ?? []).map((t) => t.trim().replace(/\s+/g, '_')).filter(Boolean)
-  const tagsField = tags.length > 0 ? ` ${tags.join(' ')} ` : ''
+  const tagsField = joinTagsForNotesTable(parseTags(options.tags ?? []))
 
   const db = new SQL.Database()
   try {

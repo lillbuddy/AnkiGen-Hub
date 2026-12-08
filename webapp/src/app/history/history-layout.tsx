@@ -151,9 +151,11 @@ export default function HistoryLayout({ records }: { records: HistoryRecord[] })
                 <SaveToAnkiButton
                   saveCards={async (deckName) => {
                     const cards = await getAnkiOcclusionCardsForSelected()
-                    await ensureImageOcclusionModelAvailable()
+                    const model = await ensureImageOcclusionModelAvailable()
                     await ensureDeckExists(deckName)
-                    await addOcclusionCardsToAnki(deckName, cards)
+                    // 一筆紀錄的 tags 都一樣（同一次存的），舊紀錄沒有 tags 就是空的
+                    const tags = (selected.cards as OcclusionCard[])[0]?.tags ?? []
+                    await addOcclusionCardsToAnki(deckName, cards, { tags, model })
                   }}
                   defaultDeckName={selected.purpose?.trim() || 'AnkiGen Hub'}
                 />

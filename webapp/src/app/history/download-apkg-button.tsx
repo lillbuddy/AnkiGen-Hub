@@ -6,7 +6,8 @@ import { downloadOcclusionApkg, fetchImageBytes } from '@/lib/image-occlusion/do
 import { DEFAULT_OCCLUSION_MODE } from '@/lib/image-occlusion/types'
 
 // 歷史紀錄的 Image Occlusion 卡組：從 Google Drive 抓原始圖片，在瀏覽器裡組 .apkg 下載。
-// 一筆紀錄是同一次存的，出題方式與「背面列出答案」設定都一樣，取第一張的設定即可。
+// 一筆紀錄是同一次存的，出題方式、「背面列出答案」與 tags 設定都一樣，取第一張的設定即可
+// （舊紀錄沒有 tags，就是空的）。
 export default function DownloadApkgButton({
   cards,
   deckName,
@@ -27,6 +28,7 @@ export default function DownloadApkgButton({
         deckName,
         mode: first?.occlusionMode ?? DEFAULT_OCCLUSION_MODE,
         includeLabels: first?.includeLabels ?? false,
+        tags: (first ?? cards[0])?.tags ?? [],
         downloadFilename: `ankigen_image_occlusion_${Date.now()}.apkg`,
         images: cards.map((card) => ({
           filename: card.filename,

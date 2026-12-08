@@ -8,7 +8,13 @@
 //   跟圖片同大小的容器裡，所以不管螢幕多寬、圖片縮放成多大，遮罩都會對齊。
 // - PDF 來源的圖片會有「建議遮罩」（虛線框），可以逐一接受或拒絕。
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { assignOrdinals, isUsableMask, normalizeRect, clamp01 } from '@/lib/image-occlusion/occlusion-string'
+import {
+  assignOrdinals,
+  isUsableMask,
+  normalizeLabelKey,
+  normalizeRect,
+  clamp01,
+} from '@/lib/image-occlusion/occlusion-string'
 import type { MaskSuggestion, OcclusionMask } from '@/lib/image-occlusion/types'
 
 type Corner = 'nw' | 'ne' | 'sw' | 'se'
@@ -69,7 +75,15 @@ export default function OcclusionMaskEditor({
     masksRef.current = masks
   }, [masks])
 
-  const ordinals = new Map(assignOrdinals(masks).map((m) => [m.mask.id, m.ordinal]))
+  const assigned = assignOrdinals(masks)
+  const ordinals = new Map(assigned.map((m) => [m.mask.id, m.ordinal]))
+  const autoGroupedIds = new Set(assigned.filter((m) => m.autoGrouped).map((m) => m.mask.id))
+  // 同名（不管有沒有退出自動群組）的遮罩數，用來判斷「已退出的遮罩可以恢復」
+  const labelKeyCounts = new Map<string, number>()
+  for (const { mask } of assigned) {
+    const key = normalizeLabelKey(mask.label)
+    if (key) labelKeyCounts.set(key, (labelKeyCounts.get(key) ?? 0) + 1)
+  }
   const cardCount = new Set(ordinals.values()).size
   const validSelected = selectedIds.filter((id) => masks.some((m) => m.id === id))
 
@@ -196,6 +210,28 @@ export default function OcclusionMaskEditor({
     if (validSelected.length < 2) return
     const groupId = newId()
     onMasksChange(masks.map((m) => (validSelected.includes(m.id) ? { ...m, groupId } : m)))
+  }
+
+  // 同名自動群組：只讓這一個遮罩退出（獨立成卡）、整組一起取消，或恢復參加。
+  function setNoAutoGroup(ids: string[], value: boolean) {
+    onMasksChange(
+      masksRef.current.map((m) => {
+        if (!ids.includes(m.id)) return m
+        const next = { ...m }
+        if (value) next.noAutoGroup = true
+        else delete next.noAutoGroup
+        return next
+      })
+    )
+  }
+
+  function cancelAutoGroupFor(mask: OcclusionMask) {
+    const key = normalizeLabelKey(mask.label)
+    if (!key) return
+    setNoAutoGroup(
+      masksRef.current.filter((m) => !m.noAutoGroup && normalizeLabelKey(m.label) === key).map((m) => m.id),
+      true
+    )
   }
 
   function ungroupSelected() {
@@ -377,7 +413,9 @@ export default function OcclusionMaskEditor({
             return (
               <div
                 key={m.id}
-                className={`occ-mask ${selected ? 'selected' : ''} ${m.groupId ? 'grouped' : ''}`}
+                className={`occ-mask ${selected ? 'selected' : ''} ${
+                  m.groupId || autoGroupedIds.has(m.id) ? 'grouped' : ''
+                }`}
                 style={{ left: pct(m.left), top: pct(m.top), width: pct(m.width), height: pct(m.height) }}
                 data-mask-id={m.id}
               >
@@ -403,6 +441,8 @@ export default function OcclusionMaskEditor({
       <p className="field-hint mt-2">
         在圖片上拖曳畫出遮罩；拖曳遮罩可以移動，選取後拖四個角可以縮放，按 Delete 鍵或「刪除選取」刪除。
         勾選「多選」（或按住 Shift 點選）可以一次選取多個遮罩，再按「合併成同一張卡」。遮罩上的數字是卡片編號。
+        答案文字相同（不分大小寫、忽略多餘空白）的遮罩會<strong>自動合成同一張卡</strong>，避免考其中一個時另一個同名標籤露在圖上洩漏答案；
+        不想合併的話，在下方清單按「退出」或「取消整組」。
       </p>
 
       {masks.length > 0 && (
@@ -422,6 +462,56 @@ export default function OcclusionMaskEditor({
                 onChange={(e) => updateMask(m.id, { label: e.target.value })}
               />
               {m.groupId && <span className="occ-group-tag">合併</span>}
+              {autoGroupedIds.has(m.id) && (
+                <>
+                  <span
+                    className="occ-group-tag occ-auto-group-tag"
+                    title="答案文字相同的遮罩會自動合成同一張卡（同一個編號）"
+                  >
+                    自動群組：同名
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title="只讓這個遮罩退出自動群組，獨立成一張卡"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setNoAutoGroup([m.id], true)
+                    }}
+                  >
+                    退出
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title="取消這一組同名遮罩的自動群組，每個遮罩各自成卡"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      cancelAutoGroupFor(m)
+                    }}
+                  >
+                    取消整組
+                  </button>
+                </>
+              )}
+              {m.noAutoGroup && (labelKeyCounts.get(normalizeLabelKey(m.label) ?? '') ?? 0) > 1 && (
+                <>
+                  <span className="occ-group-tag occ-auto-group-off" title="這個遮罩不參加同名自動群組，獨立成卡">
+                    已取消同名群組
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    title="重新跟同名的遮罩合成同一張卡"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setNoAutoGroup([m.id], false)
+                    }}
+                  >
+                    恢復
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn btn-danger-outline btn-xs"

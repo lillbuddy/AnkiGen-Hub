@@ -15,6 +15,11 @@ export interface OcclusionMask {
   // 只在使用者勾選「在背面列出答案」時才會寫進 Back Extra，絕不會進 Occlusion
   // 欄位、也不會畫到圖片上。
   label?: string
+  // 預設會把 label 相同（忽略大小寫、頭尾與重複空白）的遮罩自動合成同一張卡，
+  // 避免「只遮一個」模式下另一個同名標籤露在圖上、直接洩漏答案。使用者在遮罩清單
+  // 按「取消群組／退出群組」後會設成 true，這個遮罩就不參加自動群組（明確的
+  // groupId 仍然有效）。
+  noAutoGroup?: boolean
 }
 
 // 'hide-all-guess-one'：全部遮、只考一個（Anki 編輯器的 Hide All, Guess One，

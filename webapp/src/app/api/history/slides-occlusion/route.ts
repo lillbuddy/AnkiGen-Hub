@@ -3,7 +3,7 @@ import { createClient } from '@/lib/supabase/server'
 import { refreshAccessToken } from '@/lib/google-drive/oauth'
 import { uploadFile } from '@/lib/google-drive/drive-client'
 import { getOrCreateAppFolderId } from '@/lib/google-drive/app-folder'
-import { sanitizeMasks, sanitizeOcclusionMode } from '@/lib/image-occlusion/sanitize'
+import { sanitizeMasks, sanitizeOcclusionMode, sanitizeTags } from '@/lib/image-occlusion/sanitize'
 
 interface CardMeta {
   filename: string
@@ -17,15 +17,19 @@ interface CardMeta {
   masks?: unknown
   occlusionMode?: unknown
   includeLabels?: unknown
+  // 匯出筆記用的 Anki tags（選填），重新下載 .apkg / CSV / 存入 Anki 時沿用
+  tags?: unknown
 }
 
 function occlusionFields(meta: CardMeta) {
   const masks = sanitizeMasks(meta.masks)
   const occlusionMode = sanitizeOcclusionMode(meta.occlusionMode)
+  const tags = sanitizeTags(meta.tags)
   return {
     ...(masks.length > 0 ? { masks } : {}),
     ...(occlusionMode ? { occlusionMode } : {}),
     ...(meta.includeLabels === true ? { includeLabels: true } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
   }
 }
 

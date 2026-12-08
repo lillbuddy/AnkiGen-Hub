@@ -22,6 +22,7 @@ export async function downloadOcclusionApkg(options: {
   deckName: string
   mode: OcclusionMode
   includeLabels: boolean
+  tags?: string[]
   images: ApkgDownloadImage[]
   downloadFilename: string
 }): Promise<BuildApkgResult> {
@@ -45,6 +46,7 @@ export async function downloadOcclusionApkg(options: {
     deckName: options.deckName,
     mode: options.mode,
     includeLabelsInBackExtra: options.includeLabels,
+    tags: options.tags ?? [],
     images,
   })
   const skipped = options.images.filter((img) => img.masks.length === 0).map((img) => img.filename)

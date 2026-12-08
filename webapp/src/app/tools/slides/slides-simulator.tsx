@@ -50,7 +50,8 @@ export default function SlidesSimulator({
   card: SlideSimCard | null
   masks?: OcclusionMask[]
   occlusionMode?: OcclusionMode
-  // Image Occlusion 背面的 Back Extra（已經組好的 HTML：備註＋使用者勾選時的答案）
+  // Image Occlusion 背面的 Back Extra（已經組好的 HTML：備註＋使用者勾選時的答案；
+  // 答案區塊靠 card{N} class 只顯示目前這張卡的答案）
   backExtra?: string
 }) {
   const [flipped, setFlipped] = useState(false)
@@ -334,7 +335,12 @@ function OcclusionBack({
       {backExtra && (
         <div className="sim-explanation">
           <div className="sim-explanation-title">Back Extra</div>
-          <div className="sim-explanation-content" dangerouslySetInnerHTML={{ __html: backExtra }} />
+          {/* 跟 Anki 一樣在外層加上 card{N}（N = 這張卡的 cloze 編號），Back Extra 裡的
+              <style> 就會只留下這張卡的答案（見 buildBackExtra） */}
+          <div
+            className={`sim-explanation-content ${activeOrdinal ? `card${activeOrdinal}` : ''}`}
+            dangerouslySetInnerHTML={{ __html: backExtra }}
+          />
         </div>
       )}
     </>

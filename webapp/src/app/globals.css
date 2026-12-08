@@ -1500,11 +1500,18 @@ body {
 
   .occ-mask-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 4px 6px;
     border-radius: 8px;
     border: 1px solid transparent;
+  }
+
+  .occ-mask-row .cell-input {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 120px;
   }
 
   .occ-mask-row.selected {
@@ -1526,6 +1533,54 @@ body {
     padding: 1px 8px;
     border-radius: 999px;
     background-color: var(--color-primary-soft);
+    color: var(--color-primary);
+  }
+
+  .occ-auto-group-tag {
+    background-color: var(--color-accent-light);
+    color: var(--color-accent);
+  }
+
+  .occ-auto-group-off {
+    background-color: transparent;
+    border: 1px dashed var(--color-panel-border);
+    color: var(--color-text-secondary);
+  }
+
+  .occ-mode-hint {
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    line-height: 1.5;
+  }
+
+  .occ-tags-preview {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  .occ-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border-radius: 999px;
+    background-color: var(--color-primary-soft);
+    color: var(--color-primary);
+    font-size: 12px;
+    font-family: var(--font-mono, monospace);
+  }
+
+  .occ-tag-chip-recent {
+    background-color: var(--color-panel);
+    border: 1px solid var(--color-panel-border);
+    color: var(--color-text-secondary);
+    cursor: pointer;
+  }
+
+  .occ-tag-chip-recent:hover {
+    border-color: var(--color-primary);
     color: var(--color-primary);
   }
 

@@ -10,6 +10,7 @@ import {
   IO_QFMT,
   ORIGINAL_STOCK_KIND_IMAGE_OCCLUSION,
 } from '@/lib/image-occlusion/notetype'
+import { buildBackExtra } from '@/lib/image-occlusion/occlusion-string'
 import type { OcclusionMask } from '@/lib/image-occlusion/types'
 
 // 1x1 透明 PNG
@@ -121,7 +122,11 @@ describe('Image Occlusion .apkg 建置', () => {
     )
     expect(fields[1]).toBe('<img src="heart.png">')
     expect(fields[2]).toBe('')
-    expect(fields[3]).toBe('心臟構造<br><br>1. 左心室<br>2. 主動脈、肺動脈')
+    expect(fields[3]).toBe(buildBackExtra('心臟構造', masks, true))
+    expect(fields[3].startsWith('心臟構造<br><br><div class="ankigen-answers"><style>')).toBe(true)
+    expect(fields[3]).toContain('<div class="ankigen-ans ankigen-ans-1"><span class="ankigen-ans-num">1. </span>左心室</div>')
+    expect(fields[3]).toContain('<div class="ankigen-ans ankigen-ans-2"><span class="ankigen-ans-num">2. </span>主動脈, 肺動脈</div>')
+    expect(fields[3]).toContain('.card2 .ankigen-ans:not(.ankigen-ans-2)')
     expect(fields[4]).toBe('')
     // 答案文字只在 Back Extra，不在正面會用到的欄位
     for (const label of ['左心室', '主動脈', '肺動脈']) {
@@ -133,6 +138,35 @@ describe('Image Occlusion .apkg 建置', () => {
     expect(notes[0].csum).toBe(await fieldChecksum(fields[0]))
     const second = (notes[1].flds as string).split('\x1f')
     expect(second[1]).toBe('<img src="heart_2.png">')
+  })
+
+  it('notes.tags：用共用的 parseTags 清理（去重、保留 ::、空白換成 _）', async () => {
+    const { db } = await buildAndOpen({ tags: ['Bio::Ch20', 'bio::ch20', 'embryo logy', '  ', '::Week3::'] })
+    const notes = rows(db, 'SELECT tags FROM notes ORDER BY id')
+    expect(notes.map((n) => n.tags)).toEqual([' Bio::Ch20 embryo_logy Week3 ', ' Bio::Ch20 embryo_logy Week3 '])
+  })
+
+  it('沒有 tags 時 notes.tags 是空字串', async () => {
+    const { db } = await buildAndOpen()
+    expect(rows(db, 'SELECT tags FROM notes').every((n) => n.tags === '')).toBe(true)
+  })
+
+  it('同名標籤自動合成同一張卡（卡片數與 ord）', async () => {
+    const { db, result } = await buildAndOpen({
+      images: [
+        {
+          filename: 'embryo.png',
+          data: PNG,
+          masks: [
+            { id: 'a', left: 0.1, top: 0.1, width: 0.2, height: 0.1, label: 'Blastocyst' },
+            { id: 'b', left: 0.4, top: 0.4, width: 0.2, height: 0.1, label: 'Morula' },
+            { id: 'c', left: 0.7, top: 0.7, width: 0.2, height: 0.1, label: 'blastocyst ' },
+          ],
+        },
+      ],
+    })
+    expect(result.cardCount).toBe(2)
+    expect(rows(db, 'SELECT ord FROM cards ORDER BY id').map((c) => c.ord)).toEqual([0, 1])
   })
 
   it('沒勾選時 Back Extra 不含答案', async () => {

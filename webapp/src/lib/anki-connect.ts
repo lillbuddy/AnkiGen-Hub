@@ -17,8 +17,16 @@ import {
   ANKI_CLOZE_FRONT_TEMPLATE,
   ANKI_CLOZE_MODEL_NAME,
 } from '@/lib/anki-cloze-templates'
-import { buildBackExtra, buildOcclusionField } from '@/lib/image-occlusion/occlusion-string'
-import { DEFAULT_OCCLUSION_MODE, type OcclusionMask, type OcclusionMode } from '@/lib/image-occlusion/types'
+import {
+  buildOcclusionNotePayload,
+  IMAGE_OCCLUSION_MODEL_MISSING_MESSAGE,
+  pickImageOcclusionModel,
+  type AnkiOcclusionCardInput,
+  type ImageOcclusionModelInfo,
+  type IoModelCandidate,
+} from '@/lib/image-occlusion/ankiconnect-io'
+
+export type { AnkiOcclusionCardInput, ImageOcclusionModelInfo }
 
 function getClient() {
   return new YankiConnect()
@@ -205,83 +213,76 @@ export async function addClozeCardsToAnki(deckName: string, cards: AnkiClozeCard
 
 // Anki 內建的 Image Occlusion 筆記類型（Anki 23.10+ 才有），跟上面「AnkiGen Hub
 // 選擇題」不一樣：這是 Anki 本身內建、遮罩編輯器是內部特殊實作，沒辦法用
-// createModel 生出來，只能檢查存不存在。
-const IMAGE_OCCLUSION_MODEL_NAME = 'Image Occlusion'
-
-export async function ensureImageOcclusionModelAvailable(): Promise<void> {
+// createModel 生出來，只能找使用者現有的。不靠名稱找（中文介面的 Anki 叫「影像遮擋」），
+// 而是看模板與 originalStockKind，挑選規則見 lib/image-occlusion/ankiconnect-io.ts。
+async function listModelCandidates(): Promise<IoModelCandidate[]> {
   const client = getClient()
-  const existingModels = await client.model.modelNames()
-  if (!existingModels.includes(IMAGE_OCCLUSION_MODEL_NAME)) {
-    throw new Error(
-      '你的 Anki 沒有內建的「Image Occlusion」筆記類型，請先把 Anki 更新到 23.10（含）以上的版本。'
-    )
+  const namesAndIds = await client.model.modelNamesAndIds()
+  const entries = Object.entries(namesAndIds)
+  if (entries.length === 0) return []
+
+  // 新版 AnkiConnect：findModelsById 一次拿到完整 schema11 JSON（含欄位 tag、模板、
+  // originalStockKind）。
+  try {
+    const models = await client.model.findModelsById({ modelIds: entries.map(([, id]) => id) })
+    if (Array.isArray(models) && models.length > 0) {
+      return models.map((m) => {
+        const raw = m as unknown as {
+          id: number
+          name: string
+          flds?: { name: string; tag?: number | null }[]
+          tmpls?: { qfmt?: string }[]
+          originalStockKind?: number
+        }
+        return {
+          id: raw.id,
+          name: raw.name,
+          fields: (raw.flds ?? []).map((f) => ({ name: f.name, tag: f.tag })),
+          questionTemplates: (raw.tmpls ?? []).map((t) => t.qfmt ?? ''),
+          originalStockKind: raw.originalStockKind,
+        }
+      })
+    }
+  } catch (error) {
+    // 舊版 AnkiConnect 沒有 findModelsById，改用逐一查詢欄位與模板
+    console.warn('[anki-connect] findModelsById 不可用，改逐一查詢筆記類型', error)
   }
+
+  return Promise.all(
+    entries.map(async ([name, id]) => {
+      const fieldNames = await client.model.modelFieldNames({ modelName: name })
+      // 欄位數不夠的一定不是 IO，省掉一次查模板
+      const templates =
+        fieldNames.length >= 4 ? await client.model.modelTemplates({ modelName: name }) : {}
+      return {
+        id,
+        name,
+        fields: fieldNames.map((fieldName) => ({ name: fieldName })),
+        questionTemplates: Object.values(templates).map((t) => t.Front ?? ''),
+      }
+    })
+  )
 }
 
-export interface AnkiOcclusionCardInput {
-  filename: string
-  notes: string
-  image: { filename: string; base64: string }
-  // 在網站上畫好的遮罩；有的話直接寫進 Occlusion 欄位，存進 Anki 就是完成的卡片
-  masks?: OcclusionMask[]
-  occlusionMode?: OcclusionMode
-  includeLabels?: boolean
+export async function ensureImageOcclusionModelAvailable(): Promise<ImageOcclusionModelInfo> {
+  const model = pickImageOcclusionModel(await listModelCandidates())
+  if (!model) throw new Error(IMAGE_OCCLUSION_MODEL_MISSING_MESSAGE)
+  return model
 }
 
-// Occlusion 欄位其實是 cloze 欄位（卡片模板用 {{cloze:Occlusion}}），Anki 用
-// 裡面有沒有 {{c1::...}} 這種 cloze 標記來決定要不要產生卡片——純文字的提示字
-// 樣（例如「尚未框選：xxx」）沒有 cloze 標記，Anki 會直接拒絕整張筆記（實際
-// 測試證實：canAddNotesWithErrorDetail 回報 "cannot create note for unknown
-// reason"）。遮罩形狀資料的語法照 Anki 原始碼：rslib/src/cloze.rs 只有內容以
-// "image-occlusion:" 開頭的 cloze 才會被當成遮罩形狀（否則只是一般文字挖空），
-// 完整格式是 {{c1::image-occlusion:rect:left=L:top=T:width=W:height=H}}<br>，
-// 座標是相對圖片尺寸的比例（0~1），不是像素（見 lib/image-occlusion/occlusion-string.ts）。
-// 使用者沒有在網站上畫遮罩時，先給一個置中、佔一半大小的預設遮罩範圍，讓使用者
-// 打開筆記時看到看得見、位置合理的起點，再自己調整。
-const DEFAULT_OCCLUSION_SHAPE = buildOcclusionField(
-  [{ id: 'default', left: 0.25, top: 0.25, width: 0.5, height: 0.5 }],
-  DEFAULT_OCCLUSION_MODE
-)
-
-// 欄位順序固定是 Occlusion、Image、Header、Back Extra、Comments（跟現有 CSV
-// 匯出用的順序一致），用 modelFieldNames 動態抓真正的欄位名稱、照順序對應，
-// 比自己寫死欄位名稱字串更能適應不同 Anki 版本可能的細微差異。
+// 欄位依 ImageOcclusionField 順序（Occlusion、Image、Header、Back Extra、Comments）
+// 對應到使用者 Anki 裡真正的欄位名稱；payload 怎麼組見 buildOcclusionNotePayload。
+// Occlusion 欄位是 cloze 欄位：沒有 {{c1::...}} 的話 Anki 會拒收整則筆記
+// （canAddNotesWithErrorDetail 回報 "cannot create note for unknown reason"），所以
+// 沒畫遮罩的圖片會放一個預設遮罩。
 export async function addOcclusionCardsToAnki(
   deckName: string,
-  cards: AnkiOcclusionCardInput[]
+  cards: AnkiOcclusionCardInput[],
+  options: { tags?: string[]; model?: ImageOcclusionModelInfo } = {}
 ): Promise<void> {
   const client = getClient()
-  const fieldNames = await client.model.modelFieldNames({ modelName: IMAGE_OCCLUSION_MODEL_NAME })
-  const imageFieldName = fieldNames[1] ?? 'Image'
-
-  const notes = cards.map((card) => {
-    const masks = card.masks ?? []
-    const occlusion = buildOcclusionField(masks, card.occlusionMode ?? DEFAULT_OCCLUSION_MODE)
-    // 有遮罩：Occlusion 欄位放真正的遮罩資料，Header 留空（Header 會顯示在正面，
-    // 不能放任何可能洩題的文字），答案只會依使用者設定放進 Back Extra。
-    // 沒有遮罩：維持舊行為，放一個預設的遮罩範圍讓使用者自己在 Anki 裡調整。
-    const values = occlusion
-      ? [occlusion, '', '', buildBackExtra(card.notes, masks, card.includeLabels ?? false), '']
-      : [
-          DEFAULT_OCCLUSION_SHAPE,
-          '',
-          `尚未框選「${card.filename}」，請調整這個遮蓋範圍的位置與大小`,
-          card.notes,
-          '',
-        ]
-    const fields: Record<string, string> = {}
-    fieldNames.forEach((name, i) => {
-      fields[name] = values[i] ?? ''
-    })
-
-    return {
-      deckName,
-      modelName: IMAGE_OCCLUSION_MODEL_NAME,
-      fields,
-      options: { allowDuplicate: true },
-      picture: [{ filename: card.image.filename, data: card.image.base64, fields: [imageFieldName] }],
-    }
-  })
+  const model = options.model ?? (await ensureImageOcclusionModelAvailable())
+  const notes = cards.map((card) => buildOcclusionNotePayload(card, deckName, model, options.tags ?? []))
 
   const result = await client.note.addNotes({ notes })
   if (!result || result.every((id) => id === null)) {

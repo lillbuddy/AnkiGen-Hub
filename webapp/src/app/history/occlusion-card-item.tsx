@@ -27,6 +27,9 @@ export default function OcclusionCardItem({ card }: { card: OcclusionCard }) {
             : '尚未畫遮罩'}
         </div>
         <div className="text-xs text-text-secondary">{card.notes || '（無備註）'}</div>
+        {card.tags && card.tags.length > 0 && (
+          <div className="text-xs text-text-secondary">Tags：{card.tags.join(' ')}</div>
+        )}
         <a
           href={`/api/google-drive/image/${card.driveFileId}`}
           download={card.filename}
